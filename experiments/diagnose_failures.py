@@ -38,14 +38,37 @@ def diagnose_episode(env: OutbreakEnv, agent, seed: int) -> dict:
     agent.reset(seed)
     inf_dmg, zom_dmg = [0, 0], [0, 0]
     deaths, gate_wait, done = [], 0, False
+    # per survivor-step accounting: what each active survivor did with its step
+    acts = {"progress": 0, "away": 0, "sideways": 0, "wait": 0, "shoot": 0, "blocked": 0}
+    lone_steps, first_out = 0, None
     while not done:
         s = env.state
         active = s.active.copy()
         if active.all() and not s.gate_open and (np.abs(s.surv_pos - s.exit_pos).sum(1) <= 1).any():
             gate_wait += 1
-        obs, _, term, trunc, info = env.step(agent.act(obs, env))
+        if active.sum() == 1:
+            lone_steps += 1
+        before = s.surv_pos.copy()
+        d_before = [int(s.exit_dist[r, c]) for r, c in before]
+        action = agent.act(obs, env)
+        obs, _, term, trunc, info = env.step(action)
         done = term or trunc
         s = env.state
+        for i in (0, 1):
+            if not active[i]:
+                continue
+            a_i = int(action[i])
+            if a_i == 5:
+                acts["shoot"] += 1
+            elif a_i == 4:
+                acts["wait"] += 1
+            elif (s.surv_pos[i] == before[i]).all() and not s.evacuated[i]:
+                acts["blocked"] += 1
+            else:
+                d_after = 0 if s.evacuated[i] else int(s.exit_dist[s.surv_pos[i, 0], s.surv_pos[i, 1]])
+                acts["progress" if d_after < d_before[i] else "away" if d_after > d_before[i] else "sideways"] += 1
+        if first_out is None and s.evacuated.any():
+            first_out = s.t
         for i in (0, 1):
             if not active[i] or info["events"]["damage"][i] == 0:
                 continue
@@ -63,7 +86,8 @@ def diagnose_episode(env: OutbreakEnv, agent, seed: int) -> dict:
             "t_end": s.t, "end_active": s.active.tolist(), "end_evacuated": s.evacuated.tolist(),
             "end_exit_dist": [int(s.exit_dist[r, c]) for r, c in s.surv_pos],
             "end_partner_dist": int(np.abs(s.surv_pos[0] - s.surv_pos[1]).sum()),
-            "end_infected_frac": float(s.infection[~s.walls].mean())}
+            "end_infected_frac": float(s.infection[~s.walls].mean()),
+            "acts": acts, "lone_steps": lone_steps, "first_evac_t": first_out}
 
 
 def _chunk(job):
@@ -122,6 +146,13 @@ def main() -> None:
               f"t at death: median {np.median([d['t'] for d in deaths]):.0f}")
         near = sum(d["exit_dist"] <= 2 for d in deaths)
         print(f"  died within 2 tiles of the exit: {near}")
+    tot = {k: sum(e["acts"][k] for e in eps) for k in eps[0]["acts"]}
+    n_steps = max(sum(tot.values()), 1)
+    print("  survivor-steps: " + ", ".join(f"{k} {100 * v / n_steps:.0f}%" for k, v in tot.items())
+          + f" (of {n_steps})")
+    print(f"  steps with one survivor left: mean {np.mean([e['lone_steps'] for e in eps]):.1f}; "
+          f"first evacuation at t (median, when any): "
+          f"{np.median([e['first_evac_t'] for e in eps if e['first_evac_t'] is not None]):.0f}")
     gw = [e["gate_wait"] for e in eps]
     print(f"  gate waits (both alive, gate closed, one next to exit): mean {np.mean(gw):.1f} steps, "
           f"episodes with >= 5: {sum(g >= 5 for g in gw)}; gate never opened in {sum(not e['gate_open'] for e in eps)}")

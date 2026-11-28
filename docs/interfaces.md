@@ -127,8 +127,11 @@ One compressed `.npz` per collection run, stored in `data/` (gitignored; share v
 One `MPCAgent` serves Exp 3, 4 and 5; only its `dynamics` backend changes. A backend implements
 
 ```python
-def rollout(self, env, sequences, seeds) -> RolloutBatch: ...
+def rollout(self, env, sequences, seeds, reactive_shoot=False) -> RolloutBatch: ...
 # sequences: [N, H, 2] int joint actions; seeds: [N] int, one sampled future per row
+# reactive_shoot: apply the reactive shot rule (below) at every rollout step
+# entries >= HINT (6) are hint tokens: resolve them with resolve_hints() at every step,
+# from the current simulated / predicted positions, before the reactive shot rule
 ```
 
 It rolls every row out from the env's current state for up to H steps, stopping at `terminated` or `truncated`, and must not mutate the live env. Rows with the same seed and the same actions must give the same result, because the planner relies on common random numbers. `TrueSimDynamics` (Exp 3) is the only backend allowed to call `env.clone()`, `get_state()` and `reseed_dynamics()`. A learned backend may read `env.state` at the root, like any planner, but has no RNG state and no future.
@@ -143,14 +146,44 @@ It rolls every row out from the env's current state for up to H steps, stopping 
 | `final_done` | `[N]` bool | the rollout ended (terminated or truncated) within H |
 | `disagreement` | `[N]` float | ensemble disagreement; zeros for the true simulator (Exp 5 fills it) |
 | `pos` (optional) | `[N, H, 2, 2]` int | positions after each step, only for drawing the plan |
+| `final_states` (optional) | list of N `EnvState` | the last state of each row; only needed by `leaf_cost="astar"` (not adopted). A learned backend builds them from its predictions |
 
-Scoring (`score_rollouts`) uses only the batch and the static `exit_dist`: `sum_t gamma^t r_t`, plus, if the rollout did not end, the leaf `-0.5 * (d1 + d2) + 2 * (hp1 + hp2)` (d = BFS distance to the exit, 0 once evacuated, 0 for a dead survivor, whose hp counts as 0), minus `lam * disagreement`. The distance weight 0.5 is `leaf_dist_weight` (default 0.5; 1.5 and 3 were worse on val, see `docs/progress.md` 2026-11-25).
+Scoring (`score_rollouts`) uses only the batch and the static `exit_dist`: `sum_t gamma^t r_t`, plus, if the rollout did not end, the leaf `-0.5 * (d1 + d2) + 2 * (hp1 + hp2)` (d = BFS distance to the exit, 0 once evacuated, 0 for a dead survivor, whose hp counts as 0), minus `lam * disagreement`. The distance weight 0.5 is `leaf_dist_weight` (default 0.5; 1.5 and 3 were worse on val, see `docs/progress.md` 2026-11-25). `dead_dist` sets a dead survivor's distance: `None` (default, "leaf v1") counts it as 0, so a far-away survivor dying removes its distance penalty; `"max"` ("leaf v2") counts it as the largest finite `exit_dist` on the map, so a dead survivor never scores better than a live one. Leaf v2 was tried on val and not adopted (`docs/progress.md` 2026-11-27); Exp 3, 4 and 5 use leaf v1 with weight 0.5.
 
-Sampler: an independent categorical per (step, survivor) over the 6 actions, starting with `p_hint` on the root exit-hint direction (`state_encoding.exit_hint`) and the rest uniform. `SHOOT` gets probability 0 without ammo at the root, and inactive survivors always `WAIT`. `iters > 1` refits the categoricals to the top `elite_frac` sequences (`smoothing` keeps that share of the old ones): this is the CEM variant. The executed action is the first joint action of the best-scoring sequence over all iterations.
+Sampler: an independent categorical per (step, survivor) over the 6 actions, starting with `p_hint` on the root exit-hint direction (`state_encoding.exit_hint`) and the rest uniform. `SHOOT` gets probability 0 without ammo at the root, and inactive survivors always `WAIT`. With `dynamic_hint=True` (planner v3), steps t ≥ 1 get a 7th category, the hint token, with probability `p_hint`, and the other `1 - p_hint` is uniform over the allowed actions; step 0 keeps the root hint. With `mask_bumps=True`, step 0 never samples a move off the grid, into a wall or onto the partner's current tile (`bump_mask`). `iters > 1` refits the categoricals to the top `elite_frac` sequences (`smoothing` keeps that share of the old ones): this is the CEM variant. The executed action is the first joint action of the best-scoring sequence over all iterations.
+
+**Reactive shot rule (`reactive_shoot=True`, planner v2).** At every rollout step, an active survivor with ammo ≥ 1 and an alive zombie in its line of fire plays `SHOOT` instead of its sampled action. "In its line of fire" means: in a straight line up, down, left or right, within `shoot_range` tiles (+1 with `cover_fire` when the active partner is within Manhattan distance 2), with no wall or map edge in between. This is A\*'s reactive rule and agrees with `env.outbreak_env.shot_target(...) is not None` (tested on 200 random states). It is implemented in `mpc_planner.zombie_in_line` / `reactive_actions` using only state arrays (survivor positions, active flags, ammo, zombie positions and alive flags, walls) and two game constants (`shoot_range`, `cover_fire`), never the simulator, so a learned backend applies the same rule to its predicted state in Exp 4. The rule depends only on the current state, not on the sampled future, so the planner applies it to the executed root action as well: the action taken is the one that was simulated.
+
+**Dynamic hint (`dynamic_hint=True`, planner v3).** A sequence entry `HINT + r` (`HINT` = 6, 0 ≤ r < `HINT_TIES` = 12) means "the move to a neighbour with a lower `exit_dist` than the survivor's current position", choosing `r % n` among the n such moves in the order UP, DOWN, LEFT, RIGHT (`WAIT` if there is none or the survivor is inactive). The tie index is part of the token, so sequences stay fixed int arrays: de-duplication and common random numbers stay valid, and the same sequence always resolves the same way under the same future. `mpc_planner.hint_move` / `resolve_hints` read only the survivor positions, active flags, static walls and the static `exit_dist` field, so a learned backend resolves tokens from its predicted positions (tested: identical decisions from `grid_tensor` + `scalar_vector` and from `EnvState` on 200 random states). Tokens never reach `env.step`: the executed action comes from step 0, which has no tokens.
+
+**Planner presets (`MPCAgent(preset=...)`, `--agent-kwargs "preset=v2"`).** Frozen versions in `PLANNER_PRESETS`:
+
+| preset | settings | status |
+|---|---|---|
+| `v1` | N=200, H=8, iters=1, n_futures=1, p_hint=0.5, gamma=0.98, leaf on, `leaf_dist_weight`=0.5, `dead_dist`=None, `leaf_cost`=None, lam=0, `reactive_shoot`=False | the defaults; first Exp 3 result |
+| `v2` | v1 + `reactive_shoot=True` | adopted 2026-11-28 |
+| `v3` | v2 + `dynamic_hint=True` | adopted 2026-11-29 on val_large; the Exp 4/5 planner |
+
+Passing a setting that contradicts the preset raises an error. The default (no preset) stays v1, so old CSVs reproduce. CSVs record `preset`, `reactive_shoot`, `leaf_cost`, `dynamic_hint` and `mask_bumps` columns.
+
+**Not adopted, kept behind kwargs:** `mask_bumps` (val_large: −4.0 points vs v2 alone, +0.3 on top of `dynamic_hint`), `n_futures` > 1 (val, N100 f3: same success as f1, more time-outs) and `leaf_cost="astar"` (the leaf uses the A\* hazard cost to the exit from `agents.astar_agent.hazard_cost_map` / `exit_goals` instead of the BFS distance; requires `dead_dist="max"`; built and unit-tested, not evaluated).
 
 ## 8. Results CSV (`experiments/harness.py`)
 
 One row per episode with the columns:
 `seed, agent, return, success, steps, lost, truncated, kills, damage, pickups, mean_partner_dist, gate_open_step, ms_per_decision`, plus any extra keys passed to `evaluate(...)` (e.g. `run_seed`, `condition`, `lambda`, `H`, `N`).
-`run_benchmark.py` also writes `workers` and, for agents with a `csv_extra` property, its settings. The MPC adds `N, H, iters, lam, p_hint, n_futures, leaf, dynamics`. With `--workers K` the map seeds are split across K spawn processes, and the merged rows are sorted by seed and identical to `--workers 1` apart from `ms_per_decision` and `workers`.
+`run_benchmark.py` also writes `workers` and, for agents with a `csv_extra` property, its settings. The MPC adds `preset, N, H, iters, lam, p_hint, n_futures, leaf, leaf_dist_weight, dead_dist, reactive_shoot, leaf_cost, dynamic_hint, mask_bumps, dynamics`. With `--workers K` the map seeds are split across K spawn processes, and the merged rows are sorted by seed and identical to `--workers 1` apart from `ms_per_decision` and `workers`.
 File naming: `results/exp{N}_{agent}_{condition}.csv`.
+
+## 9. Seed splits and paired comparison (`experiments/seeds.py`, `experiments/compare.py`)
+
+| split | seeds | use |
+|---|---|---|
+| `train` | 0–999 | training (Q-learning, world-model data) |
+| `val` | 1000–1099 | quick tuning |
+| `test` | 2000–2099 | first final numbers |
+| `shifted` | 3000–3099 | generalization (Exp 6) |
+| `val_large` | 4000–4299 | tuning with enough maps for paired tests |
+| `test_large` | 5000–5499 | final numbers; run once per frozen config, no tuning after |
+
+All splits are disjoint (`tests/test_seeds.py`). `python -m experiments.compare A.csv B.csv --names a b` pairs two result CSVs by seed and reports, per metric, mean(A − B) with its standard error and 95% normal CI; for both-escape it also gives the maps won only by A and only by B and a one-sided exact sign test (McNemar) p-value for A > B.

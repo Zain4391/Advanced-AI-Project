@@ -37,6 +37,43 @@ from .base import Agent
 
 INF = float("inf")
 _DIRS = MOVE_DELTAS[:4]  # UP, DOWN, LEFT, RIGHT -> action ids 0..3
+INFECTION_COST = 6.0         # extra cost of entering an infected tile
+ZOMBIE_ADJACENT_COST = 4.0   # extra cost per zombie next to the tile
+
+
+def hazard_cost_map(s: EnvState, i: int, partner_blocks: bool, infection_cost: float = INFECTION_COST,
+                    zombie_adjacent_cost: float = ZOMBIE_ADJACENT_COST) -> np.ndarray:
+    """Cost of *entering* each tile for survivor i: 1, + infection_cost if infected,
+    + zombie_adjacent_cost per adjacent zombie; walls and zombies impassable (inf), and the
+    active partner's tile too if partner_blocks. Shared by A* and the MPC leaf (leaf_cost="astar")."""
+    cost = np.ones(s.walls.shape, dtype=float)
+    cost[s.infection] += infection_cost
+    h, w = cost.shape
+    for zr, zc in s.zombie_pos[s.zombie_alive]:
+        for dr, dc in _DIRS:
+            r, c = zr + dr, zc + dc
+            if 0 <= r < h and 0 <= c < w:
+                cost[r, c] += zombie_adjacent_cost
+    for zr, zc in s.zombie_pos[s.zombie_alive]:
+        cost[zr, zc] = INF
+    cost[s.walls] = INF
+    j = 1 - i
+    if partner_blocks and s.active[j]:
+        cost[s.surv_pos[j, 0], s.surv_pos[j, 1]] = INF
+    return cost
+
+
+def exit_goals(s: EnvState, i: int) -> set[tuple[int, int]]:
+    """Goal tiles for survivor i: the exit, or the tiles next to it if the active partner is
+    standing on the closed exit (standing there opens the gate)."""
+    ex = (int(s.exit_pos[0]), int(s.exit_pos[1]))
+    j = 1 - i
+    partner_on_exit = s.active[j] and tuple(s.surv_pos[j]) == ex
+    if s.gate_open or not partner_on_exit:
+        return {ex}
+    h, w = s.walls.shape
+    return {(ex[0] + dr, ex[1] + dc) for dr, dc in _DIRS
+            if 0 <= ex[0] + dr < h and 0 <= ex[1] + dc < w and not s.walls[ex[0] + dr, ex[1] + dc]}
 
 
 def astar(start: tuple[int, int], goals: set[tuple[int, int]], cost: np.ndarray) -> list[tuple[int, int]] | None:
@@ -92,7 +129,7 @@ class AStarAgent(Agent):
     name = "astar"
     observes = "current snapshot (full grid), no future/model"
 
-    def __init__(self, infection_cost: float = 6.0, zombie_adjacent_cost: float = 4.0,
+    def __init__(self, infection_cost: float = INFECTION_COST, zombie_adjacent_cost: float = ZOMBIE_ADJACENT_COST,
                  shoot: bool = True, stuck_patience: int = 2, seed: int = 0):
         self.infection_cost = infection_cost
         self.zombie_adjacent_cost = zombie_adjacent_cost
@@ -155,31 +192,10 @@ class AStarAgent(Agent):
         return a
 
     def _goals(self, s: EnvState, i: int) -> set[tuple[int, int]]:
-        ex = (int(s.exit_pos[0]), int(s.exit_pos[1]))
-        j = 1 - i
-        partner_on_exit = s.active[j] and tuple(s.surv_pos[j]) == ex
-        if s.gate_open or not partner_on_exit:
-            return {ex}
-        h, w = s.walls.shape
-        return {(ex[0] + dr, ex[1] + dc) for dr, dc in _DIRS
-                if 0 <= ex[0] + dr < h and 0 <= ex[1] + dc < w and not s.walls[ex[0] + dr, ex[1] + dc]}
+        return exit_goals(s, i)
 
     def _cost_map(self, s: EnvState, i: int, partner_blocks: bool) -> np.ndarray:
-        cost = np.ones(s.walls.shape, dtype=float)
-        cost[s.infection] += self.infection_cost
-        h, w = cost.shape
-        for zr, zc in s.zombie_pos[s.zombie_alive]:
-            for dr, dc in _DIRS:
-                r, c = zr + dr, zc + dc
-                if 0 <= r < h and 0 <= c < w:
-                    cost[r, c] += self.zombie_adjacent_cost
-        for zr, zc in s.zombie_pos[s.zombie_alive]:
-            cost[zr, zc] = INF
-        cost[s.walls] = INF
-        j = 1 - i
-        if partner_blocks and s.active[j]:
-            cost[s.surv_pos[j, 0], s.surv_pos[j, 1]] = INF
-        return cost
+        return hazard_cost_map(s, i, partner_blocks, self.infection_cost, self.zombie_adjacent_cost)
 
     @staticmethod
     def _free(s: EnvState, i: int, r: int, c: int) -> bool:
