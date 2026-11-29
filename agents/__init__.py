@@ -1,5 +1,6 @@
 from .astar_agent import AStarAgent
 from .base import Agent
+from .mpc_learned import MPCLearnedAgent
 from .mpc_planner import MPCAgent
 from .qlearning_agent import QLearningAgent
 from .random_agent import RandomAgent
@@ -10,6 +11,7 @@ AGENTS: dict[str, type[Agent]] = {
     "astar": AStarAgent,
     "qlearning": QLearningAgent,
     "mpc": MPCAgent,
+    "mpc_learned": MPCLearnedAgent,
 }
 
 
@@ -19,4 +21,4 @@ def make_agent(name: str, **kwargs) -> Agent:
     return AGENTS[name](**kwargs)
 
 
-__all__ = ["Agent", "RandomAgent", "AStarAgent", "QLearningAgent", "MPCAgent", "AGENTS", "make_agent"]
+__all__ = ["Agent", "RandomAgent", "AStarAgent", "QLearningAgent", "MPCAgent", "MPCLearnedAgent", "AGENTS", "make_agent"]

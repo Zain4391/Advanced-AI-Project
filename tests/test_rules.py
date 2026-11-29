@@ -307,3 +307,70 @@ def test_build_obs_false_gives_identical_transitions():
         assert a._rng.bit_generator.state == b._rng.bit_generator.state
         if ta or ua:
             break
+
+
+# ---------------------------------------------- shared reward function (2026-11-29) ---
+def _old_inline_reward(cfg, active, s, ev):
+    """Verbatim copy of OutbreakEnv.step's reward code before it moved to env/rewards.py."""
+    died = [bool(active[i] and s.health[i] <= 0) for i in (0, 1)]
+    reward = (cfg.r_step + cfg.r_damage * sum(ev["damage"])
+              + cfg.r_kill * ev["kills"] + cfg.r_pickup * ev["pickups"])
+    won = bool(s.evacuated.all())
+    partial = False
+    if cfg.end_on_first_death:
+        lost = any(died)
+        terminated = won or lost
+        if lost:
+            reward += cfg.r_lose
+    else:
+        reward += cfg.r_death * sum(died)
+        nobody_left = not s.active.any()
+        terminated = nobody_left
+        lost = nobody_left and not s.evacuated.any()
+        partial = nobody_left and not won and not lost
+        if partial:
+            reward += cfg.r_partial_win
+    if won:
+        reward += cfg.r_win
+    return reward, terminated, won, lost, partial, died
+
+
+def test_step_outcome_reproduces_simulator_reward_on_5000_transitions():
+    from agents import AStarAgent, RandomAgent
+    from env.config import DEFAULT_CONFIG
+    from env.rewards import step_outcome
+    n = 0
+    for cfg in (DEFAULT_CONFIG, DEFAULT_CONFIG.with_(end_on_first_death=True),
+                DEFAULT_CONFIG.with_(coop_medkit=False, coop_gate=False)):
+        env = OutbreakEnv(cfg)
+        for k in range(120):
+            agent = RandomAgent(seed=k) if k % 2 else AStarAgent(seed=k)
+            obs, _ = env.reset(seed=k)
+            agent.reset(k)
+            done = False
+            while not done:
+                active = env.state.active.copy()
+                obs, r, te, tr, info = env.step(agent.act(obs, env))
+                ev, s = info["events"], env.state
+                old = _old_inline_reward(cfg, active, s, ev)
+                new = step_outcome(cfg, active, s.health, s.evacuated, sum(ev["damage"]), ev["kills"], ev["pickups"])
+                assert r == old[0] == float(new[0])                       # bit-for-bit
+                assert te == old[1] == bool(new[1])
+                assert (info["won"], info["lost"], info["partial"]) == old[2:5] == tuple(bool(x) for x in new[2:5])
+                assert ev["deaths"] == old[5] == [bool(x) for x in new[5]]
+                n += 1
+                done = te or tr
+    assert n >= 5000
+
+
+def test_step_outcome_is_batched():
+    from env.config import DEFAULT_CONFIG as cfg
+    from env.rewards import step_outcome
+    prev_active = np.array([[True, True], [True, False], [True, True]])
+    health = np.array([[5, 4], [3, 0], [0, 0]])
+    evac = np.array([[True, True], [True, False], [False, False]])
+    r, term, won, lost, partial, died = step_outcome(cfg, prev_active, health, evac,
+                                                     np.array([1, 0, 2]), np.array([0, 1, 0]), np.array([0, 0, 0]))
+    assert term.tolist() == [True, True, True] and won.tolist() == [True, False, False]
+    assert partial.tolist() == [False, True, False] and lost.tolist() == [False, False, True]
+    np.testing.assert_allclose(r, [-0.1 - 1 + 20, -0.1 + 2 + 10, -0.1 - 2 - 20])

@@ -209,3 +209,42 @@ def q_features_compact(s: EnvState, i: int, cfg: EnvConfig, extended: bool = Fal
         return base
     hp = int(s.health[i])
     return base + (0 if hp <= 2 else 1 if hp <= 4 else 2, _time_bucket(s, cfg))
+
+
+# ------------------------------------------- world-model planes (Exp 4) ---
+#: Model input = WM_STATE_PLANES state planes + WM_ACTION_PLANES action planes, all (H, W).
+#: State planes: the 8 grid channels, then 7 broadcast scalars (hp1/max_health, ammo1/max_ammo,
+#: hp2/max_health, ammo2/max_ammo, evac1, evac2, gate_open), then a constant 1 plane (marks the
+#: inside of the grid against the zero padding). t_frac is left out on purpose: no rule depends on
+#: t except truncation and supply drops, which the planner handles without the model.
+#: Action planes: one-hot of a1 (6 planes) and of a2 (6 planes), broadcast over the grid. This is
+#: the 36-way joint one-hot factorized into its two halves (a bijection).
+WM_SCALAR_IDX = (0, 1, 2, 3, 4, 5, 6)          # positions in scalar_vector() used as planes
+WM_STATE_PLANES = N_CHANNELS + len(WM_SCALAR_IDX) + 1
+WM_ACTION_PLANES = 12
+
+
+def wm_scalar_scale(cfg: EnvConfig) -> np.ndarray:
+    """Divisors for the broadcast scalar planes (hp by max_health, ammo by max_ammo, flags by 1)."""
+    return np.array([cfg.max_health, cfg.max_ammo, cfg.max_health, cfg.max_ammo, 1, 1, 1], np.float32)
+
+
+def wm_state_planes(grid: np.ndarray, scalars: np.ndarray, cfg: EnvConfig) -> np.ndarray:
+    """(..., WM_STATE_PLANES, H, W) float32 from grid_tensor (..., 8, H, W) and scalar_vector (..., 8).
+    Works on a single state or a batch. Reference implementation: world_model/tensors.py builds the
+    same planes in torch and is tested against this function."""
+    grid = np.asarray(grid, np.float32)
+    sc = np.asarray(scalars, np.float32)[..., list(WM_SCALAR_IDX)] / wm_scalar_scale(cfg)
+    h, w = grid.shape[-2:]
+    planes = np.broadcast_to(sc[..., :, None, None], (*sc.shape, h, w))
+    ones = np.ones((*grid.shape[:-3], 1, h, w), np.float32)
+    return np.concatenate([grid, planes, ones], axis=-3)
+
+
+def wm_action_planes(a1, a2, h: int, w: int) -> np.ndarray:
+    """(..., 12, H, W) float32: one-hot(a1) then one-hot(a2), broadcast over the grid."""
+    a1, a2 = np.asarray(a1), np.asarray(a2)
+    v = np.zeros((*a1.shape, WM_ACTION_PLANES), np.float32)
+    np.put_along_axis(v, a1[..., None].astype(int), 1.0, axis=-1)
+    np.put_along_axis(v, 6 + a2[..., None].astype(int), 1.0, axis=-1)
+    return np.broadcast_to(v[..., :, None, None], (*v.shape, h, w)).copy()

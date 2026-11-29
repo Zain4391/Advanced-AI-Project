@@ -88,6 +88,8 @@ It still contains no partner *action* or plan, so the learners stay independent.
    Otherwise `t >= max_steps` → truncated. With `end_on_first_death=True` (the original spec), the first death ends the episode as lost (−20).
    Every step costs −0.1, and each kill gives +2. `info["dead"]` is a 2-list of bools, and `events["deaths"]` marks deaths that happened this step. `state.active` = not evacuated and not dead.
 
+**Reward and termination code (2026-11-29):** step 9 is one pure function, `env.rewards.step_outcome(cfg, prev_active, next_health, next_evacuated, damage, kills, pickups) -> (reward, terminated, won, lost, partial, died)`. It is shared by `OutbreakEnv.step` and the planner's learned backend. No value or rule changed: on 9,487 recorded transitions (9 configs) the rewards, flags and states are bit-for-bit identical to before, and `tests/test_rules.py` checks it against a verbatim copy of the old code on 5,000+ transitions. It works on scalars or batched numpy/torch arrays. Truncation stays with the caller.
+
 Map generation: the exit is in a random corner and the survivors start in the opposite corner, next to each other. A BFS check guarantees both can reach the exit through walls at step 0. Zombies and the initial infection start at least 3 tiles from the survivors, and the initial infection starts at least 3 tiles from the exit.
 
 ## 5. Agent API (`agents/base.py`)
@@ -116,11 +118,24 @@ One compressed `.npz` per collection run, stored in `data/` (gitignored; share v
 | `episode_seed`, `t` | `(N,)` | int32 |
 | `policy` | `(N,)` | str: `random` / `qlearning` / `astar` / `mpc` |
 
+**Added 2026-11-29 (additive; older readers ignore them), written by `experiments/collect_data.py`:**
+
+| array | shape | dtype | meaning |
+|---|---|---|---|
+| `episode_id` | `(N,)` | int32 | unique per episode within a file (`world_model.dataset.load_npz` re-numbers across files) |
+| `epsilon` | `(N,)` | float32 | A\* action noise of the episode (U[0.1, 0.3]); 0 for the other policies |
+| `surv_pos`, `next_surv_pos` | `(N, 2, 2)` | int8 | raw survivor cells; needed because `grid` drops a survivor once it dies or evacuates |
+| `config_name`, `grid_size`, `config_json` | scalars | str / int / str | file-level metadata (`config_json` = the full `EnvConfig`) |
+
+`policy = "astar"` rows are A\* with epsilon noise; `"mpc"` rows are the planner with the v3 rules at a cheap setting (N=32, H=4, true simulator). Files: `data/{split}_{config}_{H}x{W}.npz`.
+
 ## 7. World-model I/O
 
 - **Input:** `grid` + `scalars` + `zombies` + one-hot joint action (36).
 - **Outputs:** per-cell infection probability; a 5-way categorical per zombie slot (dead slots masked out of the loss); both survivors' positions, health and ammo; reward; done. Walls and the exit are copied through.
 - **Supply drops:** these are random and hard to predict, so they are excluded from the loss. The model copies the item maps forward minus picked-up items. This simplification is stated in the report.
+- **Input planes (added 2026-11-29, `env/state_encoding.wm_state_planes` / `wm_action_planes`; the torch copy in `world_model/tensors.py` is tested equal):** 16 state planes = the 8 grid channels, then hp1/max_health, ammo1/max_ammo, hp2/max_health, ammo2/max_ammo, evac1, evac2, gate_open broadcast over the grid, then a constant 1 plane. `t_frac` is left out (no learned rule depends on t; truncation is applied by the caller). 12 action planes = one-hot(a1) then one-hot(a2), broadcast (the 36-way joint one-hot factorized). `world_model.tensors.TState` is the batched decoded state both models return (walls, exit, infection, items, survivor cells, hp, ammo, evac, gate, zombie slots, t).
+- **Two models (Exp 4), both fully convolutional (any grid size):** Model D (our variant, a direct two-stage CNN with no latent) and Model S (STORM adapted to a grid game: per-cell categorical latents G=4 x C=16, straight-through sampling with 1% unimix, KL balancing 0.5 / 0.1 with free bits 1). Rollout API: `carry = model.init_carry(s, noise, stochastic, cfg=cfg)`, then `s1, carry, reward, terminated = model.step(s, carry, a, noise, stochastic, cfg=cfg)`, where `noise` holds uniforms (`model.noise_shapes(s)`) so callers get common random numbers. Checkpoints: `checkpoints/world_model/{d,s}_m{k}.pt` (best epoch) plus `_last.pt` (resume state) and `.json` (per-epoch log).
 
 ## 7b. Planner dynamics contract (`agents/mpc_planner.py`, Exp 3/4/5)
 
@@ -156,6 +171,8 @@ Sampler: an independent categorical per (step, survivor) over the 6 actions, sta
 
 **Dynamic hint (`dynamic_hint=True`, planner v3).** A sequence entry `HINT + r` (`HINT` = 6, 0 ≤ r < `HINT_TIES` = 12) means "the move to a neighbour with a lower `exit_dist` than the survivor's current position", choosing `r % n` among the n such moves in the order UP, DOWN, LEFT, RIGHT (`WAIT` if there is none or the survivor is inactive). The tie index is part of the token, so sequences stay fixed int arrays: de-duplication and common random numbers stay valid, and the same sequence always resolves the same way under the same future. `mpc_planner.hint_move` / `resolve_hints` read only the survivor positions, active flags, static walls and the static `exit_dist` field, so a learned backend resolves tokens from its predicted positions (tested: identical decisions from `grid_tensor` + `scalar_vector` and from `EnvState` on 200 random states). Tokens never reach `env.step`: the executed action comes from step 0, which has no tokens.
 
+**Learned backend (Exp 4/5, `world_model/rollout.LearnedDynamics`, agent `mpc_learned`).** It implements this protocol with one batched torch forward pass per step. Common random numbers come from uniforms seeded by the row's seed. It reads only `env.state` and `env.config` at the root. Hint tokens and the reactive shot are resolved by batched torch copies of the rules above (tested identical on 200 states and on Model S decoded states). `reward="events"` is the default: each imagined step's reward and termination come from `env.rewards.step_outcome` applied to the previous and the predicted next state. The events are rebuilt from the two states (`events_from_states`: pickups under the next cell, medkit healing in survivor order, damage = hp after healing − next hp, kills = drop in alive zombies), and on real transitions this reproduces the simulator's reward exactly (5,000+ tested). Truncation is `t >= max_steps`. `reward="learned"` uses the model's reward and termination heads instead (ablation). This is a deviation from STORM, which learns its reward: the learned head's errors (noisy quiet steps, deaths under-predicted by about 3 points) were exploited by the argmax over 200 sequences (6% both escape on val, `docs/progress.md`). Exp 4 rolls out with ensemble member 0; `disagreement` is the sum over steps of the across-member variance of the predicted next-state probabilities, and is skipped when `compute_disagreement=False` (lam = 0 makes decisions identical either way, tested). CSV columns: `wm_model, wm_checkpoint, wm_ensemble, wm_members, wm_head, wm_disagreement, wm_reward`.
+
 **Planner presets (`MPCAgent(preset=...)`, `--agent-kwargs "preset=v2"`).** Frozen versions in `PLANNER_PRESETS`:
 
 | preset | settings | status |
@@ -186,4 +203,4 @@ File naming: `results/exp{N}_{agent}_{condition}.csv`.
 | `val_large` | 4000–4299 | tuning with enough maps for paired tests |
 | `test_large` | 5000–5499 | final numbers; run once per frozen config, no tuning after |
 
-All splits are disjoint (`tests/test_seeds.py`). `python -m experiments.compare A.csv B.csv --names a b` pairs two result CSVs by seed and reports, per metric, mean(A − B) with its standard error and 95% normal CI; for both-escape it also gives the maps won only by A and only by B and a one-sided exact sign test (McNemar) p-value for A > B.
+All splits are disjoint (`tests/test_seeds.py`). World-model data (added 2026-11-29): `WM_TRAIN = TRAIN[:900]` (training transitions) and `WM_VAL = TRAIN[900:]` (model validation: early stopping and Phase C; never trained on). They are subsets of `TRAIN`, so they are not in `SPLITS`. `val_large` / `test_large` stay for agent evaluation only. `python -m experiments.compare A.csv B.csv --names a b` pairs two result CSVs by seed and reports, per metric, mean(A − B) with its standard error and 95% normal CI; for both-escape it also gives the maps won only by A and only by B and a one-sided exact sign test (McNemar) p-value for A > B.

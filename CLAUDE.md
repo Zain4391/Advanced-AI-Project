@@ -35,7 +35,7 @@ python -m venv .venv && .venv/Scripts/python -m pip install -e ".[dev]"   # torc
 - All feature and tensor encoding goes through `env/state_encoding.py`.
 - Any change to env rules needs a test in `tests/test_rules.py`, and `pytest` must pass before committing.
 - Don't name a virtualenv `env/`; that name is our package. Use `.venv/`.
-- Out of scope (Requirements §13): MCTS, transformers/VAE, fog-of-war, and so on. DQN only if Q-learning regresses. CEM is allowed only as an option (`iters`) inside the one sampling-based planner. Push back on scope creep.
+- Out of scope (Requirements §13): MCTS, transformers, fog-of-war, and so on. The categorical-latent world model (Model S, STORM adapted) is in scope for Exp 4 since 2026-11-29 (user request). DQN only if Q-learning regresses. CEM is allowed only as an option (`iters`) inside the one sampling-based planner. Push back on scope creep.
 
 ## Q-learning (done: don't regress it)
 - Training-only aids (potential shaping, curriculum, hint prior, `SHOOT` mask, alpha decay) must never touch evaluation. Evaluation is the greedy policy with the unshaped env reward, through the harness.

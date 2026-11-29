@@ -20,7 +20,9 @@ from env import DEFAULT_CONFIG, NO_COORD_CONFIG, SHIFTED_CONFIGS
 from experiments.harness import evaluate, summarize, write_csv
 from experiments.seeds import SPLITS
 
-CONFIGS = {"default": DEFAULT_CONFIG, "no_coord": NO_COORD_CONFIG, **SHIFTED_CONFIGS}
+CONFIGS = {"default": DEFAULT_CONFIG, "no_coord": NO_COORD_CONFIG, **SHIFTED_CONFIGS,
+           # zero-shot bigger maps (Exp 6; added 2026-11-29)
+           "grid10": DEFAULT_CONFIG.with_(grid_size=10), "grid12": DEFAULT_CONFIG.with_(grid_size=12)}
 
 
 def parse_kwargs(text: str | None) -> dict:

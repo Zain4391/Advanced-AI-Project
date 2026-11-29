@@ -9,6 +9,12 @@ SHIFTED = list(range(3000, 3100))
 VAL_LARGE = list(range(4000, 4300))     # 300 maps: tuning
 TEST_LARGE = list(range(5000, 5500))    # 500 maps: final numbers, run once per frozen config
 
+# World-model data (Exp 4, added 2026-11-29): a model-validation split carved out of TRAIN.
+# WM_VAL maps are never used to train a world model (early stopping and model evaluation only).
+# They are a subset of TRAIN, so they are deliberately not in SPLITS (SPLITS must stay disjoint).
+WM_TRAIN = TRAIN[:900]
+WM_VAL = TRAIN[900:]
+
 # Seeds for the *agent/model* randomness (training runs), not for maps. >= 3 per experiment.
 RUN_SEEDS = [0, 1, 2]
 RUN_SEEDS_STRETCH = [0, 1, 2, 3, 4]

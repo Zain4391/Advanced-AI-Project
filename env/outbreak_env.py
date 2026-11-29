@@ -27,6 +27,7 @@ from .config import (
     DEFAULT_CONFIG, EnvConfig, split_joint_action,
 )
 from .map_gen import generate_map
+from .rewards import step_outcome
 from .state import EnvState
 
 _NEIGH4 = ((-1, 0), (1, 0), (0, -1), (0, 1))
@@ -169,27 +170,12 @@ class OutbreakEnv(gym.Env):
             self._supply_drop(s, rng)
 
         # 9. termination + reward ---------------------------------------------
-        died = [bool(active[i] and s.health[i] <= 0) for i in (0, 1)]
+        # one pure function shared with the planner's learned backend (env/rewards.py)
+        reward, terminated, won, lost, partial, died = step_outcome(
+            cfg, active, s.health, s.evacuated, sum(ev["damage"]), ev["kills"], ev["pickups"])
+        reward, terminated, won, lost, partial = float(reward), bool(terminated), bool(won), bool(lost), bool(partial)
+        died = [bool(d) for d in died]
         ev["deaths"] = died
-        reward = (cfg.r_step + cfg.r_damage * sum(ev["damage"])
-                  + cfg.r_kill * ev["kills"] + cfg.r_pickup * ev["pickups"])
-        won = bool(s.evacuated.all())
-        partial = False
-        if cfg.end_on_first_death:
-            lost = any(died)
-            terminated = won or lost
-            if lost:
-                reward += cfg.r_lose
-        else:
-            reward += cfg.r_death * sum(died)
-            nobody_left = not s.active.any()
-            terminated = nobody_left
-            lost = nobody_left and not s.evacuated.any()          # everyone died
-            partial = nobody_left and not won and not lost        # one out, one dead
-            if partial:
-                reward += cfg.r_partial_win
-        if won:
-            reward += cfg.r_win
         truncated = (not terminated) and s.t >= cfg.max_steps
         s.done = terminated or truncated
 

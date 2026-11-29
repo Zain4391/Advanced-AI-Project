@@ -216,7 +216,7 @@ zombie-outbreak/
 
 ## 13. Out of Scope (Explicit Cuts)
 
-DQN (unless Q-learning fails), MCTS and CEM planners, Three.js viewer, day/night cycle, fog-of-war, barricade building, zombie variants, transformer or latent-VAE world model, actor-critic in imagination, 5-model ensembles and 5+ seeds (stretch only).
+DQN (unless Q-learning fails), MCTS and CEM planners, Three.js viewer, day/night cycle, fog-of-war, barricade building, zombie variants, transformer world model, actor-critic in imagination, 5-model ensembles and 5+ seeds (stretch only). (2026-11-29: a per-cell categorical-latent world model, "Model S", STORM adapted to the grid, was moved into scope at the user's explicit request for Exp 4. It sits next to the direct CNN, "Model D". The transformer sequence model stays out of scope.)
 
 ---
 

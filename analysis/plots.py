@@ -2,6 +2,7 @@
 
     python -m analysis.plots curve                          # Exp 2 learning curve(s)
     python -m analysis.plots curve --pattern "results/exp2_qlearning_curve_default_seed*.csv"
+    python -m analysis.plots accuracy                       # Exp 4 model error vs planning success
 
 Curves from several run seeds are averaged (mean +/- std band). A* and random reference
 lines come from results/exp1_*_default_val.csv when those files exist.
@@ -76,6 +77,42 @@ def learning_curve(pattern: str, out: str | Path, title: str = "Independent Q-le
     return out
 
 
+def accuracy_vs_decision(path: str | Path, out: str | Path, x_key: str = "model_error",
+                         x_label: str = "model error: |k=4 return error| on learned-planner states",
+                         title: str = "World-model accuracy vs planning success (Exp 4)") -> Path:
+    """One point per group (e.g. "D round 1"): mean over its members, error bars = min-max range
+    across members on both axes. Input rows: group, member, model_error, both_escape (%)."""
+    rows = _read(path)
+    groups = list(dict.fromkeys(r["group"] for r in rows))
+    fig, ax = plt.subplots(figsize=(6.4, 4.6))
+    xs, ys = [], []
+    for g in groups:
+        x = np.array([float(r[x_key]) for r in rows if r["group"] == g])
+        y = np.array([float(r["both_escape"]) for r in rows if r["group"] == g])
+        ax.errorbar(x.mean(), y.mean(), xerr=[[x.mean() - x.min()], [x.max() - x.mean()]],
+                    yerr=[[y.mean() - y.min()], [y.max() - y.mean()]], fmt="o", capsize=4, label=f"{g} (n={len(x)})")
+        ax.scatter(x, y, s=10, alpha=0.35, color=ax.lines[-1].get_color() if ax.lines else None)
+        xs += list(x)
+        ys += list(y)
+    astar = _ref("astar", "success")
+    if astar is not None:
+        ax.axhline(100 * astar, ls="--", color="gray", lw=1, label=f"A* ({100 * astar:.0f}%)")
+    if len(xs) > 2:
+        r = float(np.corrcoef(xs, ys)[0, 1])
+        ax.text(0.02, 0.03, f"Pearson r over all members = {r:+.2f}", transform=ax.transAxes, fontsize=8)
+    ax.set_xlabel(x_label)
+    ax.set_ylabel("both escape on val (%)")
+    ax.set_title(title)
+    ax.legend(fontsize=8)
+    ax.grid(alpha=0.3)
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.tight_layout()
+    fig.savefig(out, dpi=150)
+    plt.close(fig)
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -83,7 +120,12 @@ def main() -> None:
     c.add_argument("--pattern", default="results/exp2_qlearning_curve_default_seed*.csv")
     c.add_argument("--out", default=str(FIG_DIR / "exp2_learning_curve.png"))
     c.add_argument("--title", default="Independent Q-learners: team learning curve")
+    a = sub.add_parser("accuracy")
+    a.add_argument("--data", default="results/exp4_accuracy_vs_decision.csv")
+    a.add_argument("--out", default=str(FIG_DIR / "exp4_accuracy_vs_decision.png"))
     args = ap.parse_args()
+    if args.cmd == "accuracy":
+        print(accuracy_vs_decision(args.data, args.out))
     if args.cmd == "curve":
         print(learning_curve(args.pattern, args.out, args.title))
 

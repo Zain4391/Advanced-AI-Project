@@ -14,8 +14,8 @@ Newest entry at the top. At the end of every work session (human or Claude), add
 | Eval harness + seeds | P2 | ✅ `harness.py`, `seeds.py`, `run_benchmark.py` (CLI → CSV) |
 | Q-learning (2 independent learners) | P2 | 🟡 learns the full game: 12-18% both escape, 33-44% one escapes (before the fix: 0%); A\* gets 46%. See the second 2026-11-24 entry |
 | Plots / tables | P2 | 🟡 `analysis/plots.py curve` (learning curve) |
-| Data collection | P3 | ⬜ |
-| World model (CNN + ensemble) | P3 | ⬜ |
+| Data collection | P3 | ✅ round 1: 54,220 train + 7,446 model-val transitions (`experiments/collect_data.py`); round 2 waits for the learned planner (Phase D) |
+| World model (CNN + ensemble) | P3 | 🟡 Model D (direct CNN) and Model S (STORM-style latents), K=3 each, trained; Phase C evaluated (`results/exp4_model_eval.csv`); planner backend (Phase D) next |
 | MPC: true dynamics / learned / uncertainty | P3 | ✅ true dynamics (Exp 3), **planner v3** (`preset=v3` = v2 + dynamic exit hint): test_large (500 maps) 68.4% / 22.8% / 6.0% (2.8% truncated) vs A\* 47.0% / 40.2% / 12.8%, paired +21.4 ± 2.9 points, CI [15.8, 27.0], 168 vs 61 maps, p < 0.0001; 32 steps vs 20; 421 ms/decision. Learned / uncertainty ⬜ |
 | Side-by-side demo viewer | P1 | ⬜ |
 | Report / slides | All | ⬜ |
@@ -28,6 +28,191 @@ Newest entry at the top. At the end of every work session (human or Claude), add
 
 ## Known performance notes
 - True simulator: ~3.4k steps/s, so MPC with N=200, H=6 takes about 350 ms per decision on CPU. Optimize later if needed (vectorize zombie moves, or roll out N states as a batch).
+
+---
+
+## 2026-11-30: member-variance check, choice rule, timing fix; val_large budget runs paused (resume here)
+**What changed (nothing committed):**
+- `LearnedDynamics(members=...)` takes a member index (`"0"`, `"1"`, `"2"`), `"all"` (mean ablation) or `"trajectory-sample"`. Trajectory-sample gives each rollout row a member fixed for its whole trajectory, chosen from a stable CRC32 of (seed, the row's actions), so identical rows under the same seed agree and common random numbers stay valid (tested). lam = 0, no penalty.
+- **Timing bug fixed:** `cudnn.benchmark` was on, and it re-tuned kernels for every new batch size (sizes change every decision because of de-duplication and trajectory-sample groups). It is now off. Earlier ms/decision numbers include that overhead; decisions were not affected beyond kernel choice.
+- `analysis/plots.py accuracy` (model error vs success, min-max error bars across members) and `results/scratch/exp4/accuracy_table.py` are written; they still need the per-member model evaluation (below).
+- 153 tests pass.
+
+**Member-variance check (val, 100 maps, N=200, H=8, v3, event reward + kill rule, disagreement off):**
+
+| round | rollout | both escape | deaths | steps |
+|---|---|---|---|---|
+| 1 | member 0 / 1 / 2 | 52 / 40 / 55% (mean 49, range 15) | 0.67 / 0.79 / 0.61 | 29.9 / 32.2 / 30.9 |
+| 1 | trajectory-sample | 39% | 0.84 | 29.2 |
+| 2 | member 0 / 1 / 2 | 38 / 53 / 50% (mean 47, range 15) | 0.84 / 0.71 / 0.61 | 29.6 / 30.9 / 33.4 |
+| 2 | trajectory-sample | 45% | 0.78 | 29.1 |
+
+Round 2 vs round 1, paired per member: m0 -14.0 ± 6.2, m1 +13.0 ± 6.0, m2 -5.0 ± 6.1. Trajectory-sample vs A\* (46%): round 1 -7.0 ± 6.9, round 2 -1.0 ± 7.2 (25 vs 26 maps). The single-member results are mostly training-seed luck: a 15-point spread between members of the same round.
+
+**Choice rule (fixed before the runs; `results/scratch/exp4/members_report.py`):** round 2 is lower for 2 of 3 members only, and the mean drop is 2.0 points against a largest range of 15, so **round 2 is carried**. Trajectory-sample at 45% is within the 15-point range of the best single member (53%), so **trajectory-sample is the headline policy**.
+
+**ms/decision after the fix (12 bench states, disagreement off):**
+
+| N \ H | single member: 6 / 8 / 10 | trajectory-sample: 6 / 8 / 10 |
+|---|---|---|
+| 200 | 102 / 141 / 173 | 275 / 367 / 447 |
+| 400 | 137 / 182 / 225 | 310 / 371 / 460 |
+| 800 | 218 / 277 / 350 | 362 / 462 / 570 |
+
+Real-sim v3: 367 ms (val, 4 workers) / 421 ms (test_large). Trajectory-sample costs about 3x a single member: one batched rollout per member group.
+
+**Budget configs chosen (trajectory-sample, round-2 D; at most 3, val_large only):** A N=400 H=8 (371 ms), B N=800 H=6 (362 ms), C N=200 H=10 (447 ms, about 6% above the real-sim test_large figure; the only H=10 option near budget). Then Model S (member 0, N=200, H=8, event reward + zombie rule) on val_large.
+
+**Paused by the user (about 3-3.5 h on 1 worker):** config A ran about 25 minutes and was stopped; no partial CSVs exist.
+
+**Resume tomorrow, one job at a time, one worker for torch:**
+1. `bash results/scratch/exp4/budget.sh` runs A, B, C, then Model S on val_large and skips finished CSVs (about 55 min per D config, about 25 min for S). To stop it, kill the bash script as well as the python process (killing only python makes the script start the next config).
+2. Pick the best of A/B/C on val_large both escape; compare with real-sim v3 (`exp3_mpc_v3cand_a_val_large.csv`) and A\* (`exp3_astar_default_val_large.csv`) via `experiments.compare`. Run the chosen config once on test_large with `--exp exp4` (A\* test_large exists: `exp3_astar_default_test_large.csv`). No re-tuning after.
+3. Per-member model error for the accuracy-vs-decision plot: `eval_world_model --models d --members 1 --ckpt-pattern <one member's file> --label <d_r1_mK | d_r2_mK> --conditions model_val --policies planner_learned --no-reference --no-disagreement --workers 1 --append --out results/exp4_model_eval_members.csv` for the 6 checkpoints (round 1 in `checkpoints/world_model/d_round1/`), then `python results/scratch/exp4/accuracy_table.py` and `python -m analysis.plots accuracy`.
+4. Model S attempt (<= 90 min, one member, longer training, more latent capacity), then README / interfaces / progress.
+
+---
+
+## 2026-11-29 (round 2): data from the learned planner; Model D retrained; planning got worse
+**What changed (nothing committed):**
+- Round 2: `data/wm_train_round2_default_8x8.npz` has 13,901 transitions (455 episodes on `WM_TRAIN`). It was collected by the learned planner (v3, event reward, kill rule) on the round-1 Model D, which is copied to `checkpoints/world_model/d_round1/`. 1 worker, 23 chunks, 34 min. The collector's `LEARNED_PLANNER` is pinned to `d_round1`.
+- Model D members 0/1/2 retrained on round 1 + round 2 (68,121 transitions): best val 2.38 / 2.44 / 2.40 in 3.4 / 3.3 / 4.1 min. They are now `checkpoints/world_model/d_m*.pt`.
+- `experiments/eval_world_model.py --policies planner_learned` records trajectories of the learned planner on round-1 D. Before/after rows are in `results/exp4_model_eval_round2.csv`.
+
+**Model error before/after round 2 (WM_VAL maps, stochastic head):**
+
+| trajectories | k | model | surv match | hp MAE | new-inf F1 | zombie F1 | reward MAE | return MAE | term F1 |
+|---|---|---|---|---|---|---|---|---|---|
+| learned planner | 1 | floor | 0.995 | 0.035 | 0.066 | 0.658 | 0.157 | 0.157 | 0.929 |
+| | | D round 1 | 0.967 | 0.050 | 0.049 | 0.570 | 0.521 | 0.521 | 0.622 |
+| | | D round 2 | **0.990** | 0.045 | 0.055 | 0.593 | 0.350 | 0.350 | **0.940** |
+| learned planner | 8 | floor | 0.830 | 0.734 | 0.333 | 0.281 | 1.001 | 3.197 | 0.535 |
+| | | D round 1 | 0.779 | 0.764 | 0.312 | 0.186 | 1.361 | 4.329 | 0.388 |
+| | | D round 2 | 0.802 | 0.801 | 0.342 | 0.224 | 1.229 | 3.492 | 0.542 |
+| cheap planner / A\* | 1-8 | D r1 vs r2 | unchanged within noise (see CSV) | | | | | | |
+
+**Go/no-go (val, 100 maps, N=200, H=8, v3, event reward + kill rule):** round-2 D gets 38% both escape, 38% one escapes, 22% both die, 2% time-outs, 0.84 deaths, 29.6 steps, 136 ms/decision. Paired: vs round-1 D (52%) **-14.0 ± 6.2, CI [-26.1, -1.9]** (13 vs 27 maps); vs A\* -8.0 ± 6.6; vs real-sim -25.0 ± 6.1. CSV: `results/exp4_mpc_learned_d_r2_default_val.csv`.
+
+**Rank correlation (50 held-out roots, top-10):** round 1 +0.28 (true score of its top-10 5.89); round 2 +0.22 (5.27).
+
+**Reading:** round 2 makes one-step predictions on planner-visited states much better (termination F1 0.62 -> 0.94), yet planning gets worse. Not yet known: whether this is training-seed variance of the single member that rolls out (member 0), or a real effect of the data mix. Open decision: which Model D goes into the budget/headline steps.
+
+---
+
+## 2026-11-29 (late night): kill rule and Model S zombie-count rule; go/no-go rerun
+**What changed (nothing committed):**
+- **Kill rule** (shared event reward, both models): `events_from_states(..., actions)` caps imagined kills at the number of survivors that fire (active, SHOOT, ammo >= 1; the game allows at most one kill per shot). It never binds on real data (the exact-reward test passes with and without actions).
+- **Zombie-count rule** (Model S decoding, `LearnedDynamics(zombie_rule=True)`, default): the next zombie count is the previous count minus those kills, kept as the highest-logit floor cells (`ModelS.decode_state(..., zombie_count)`). It is the same kind of state-consistency rule as Model D's zombie-move validity rule. Phase C numbers are the raw models (no rule). CSV column `wm_zombie_rule`.
+- New test: with no shot, no imagined kill, and Model S's zombie count never changes. 152 tests pass.
+
+**Go/no-go on val (100 maps, N=200, H=8, v3, 1 worker, disagreement off, event reward):**
+
+| agent | both escape | one escapes | both die | time-outs | deaths | steps | ms/decision |
+|---|---|---|---|---|---|---|---|
+| A\* | 46% | 40% | 14% | 0% | 0.68 | 20.9 | 0.4 |
+| real-sim v3 | 63% | 25% | 8% | 4% | 0.42 | 35.6 | 367 |
+| **Model D + kill rule** | **52%** | 29% | 19% | 0% | 0.67 | 29.9 | 143 |
+| Model D, no kill rule (earlier) | 46% | 31% | 22% | 1% | 0.76 | 29.5 | 147 |
+| **Model S + kill + zombie-count rules** | **13%** | 29% | 57% | 1% | 1.44 | 26.0 | 156 |
+| Model S, no rules (earlier) | 10% | 18% | 72% | 0% | 1.62 | 31.0 | 154 |
+
+Paired both escape: D vs A\* +6.0 ± 6.3 (23 vs 17 maps, p = 0.21); D vs real-sim -11.0 ± 6.0 (13 vs 24); D vs D-without-kill-rule +6.0 ± 3.1 (8 vs 2, p = 0.055). S vs A\* -33.0 ± 5.5 (4 vs 37); S vs real-sim -50.0 ± 5.4 (2 vs 52); S fixed vs S unfixed +3.0 ± 4.4 (both die -15.0 ± 6.4). CSVs: `results/exp4_mpc_learned_{d_events_killrule,s_events_zrule}_default_val.csv`.
+
+**Caution:** the 100-map val split has now been used for several go/no-go decisions, so these numbers are tuning numbers. The headline comparison stays on val_large / test_large as agreed.
+
+---
+
+## 2026-11-29 (night): game reward as one shared function; event reward for the learned planner
+**What changed (nothing committed):**
+- `env/rewards.py`: `step_outcome(...)` is the step-9 reward/termination rule as one pure function. `OutbreakEnv.step` calls it. No value or rule changed: 9,487 recorded transitions over 9 configs are bit-for-bit identical (rewards, flags, state hashes); the A\* val CSV and 10 real-sim v3 val maps reproduce exactly; `tests/test_rules.py` checks it against a verbatim copy of the old code on 5,000+ transitions.
+- `LearnedDynamics(reward="events")` is the new default: imagined reward and termination come from `step_outcome` on the previous and predicted next state, with events rebuilt by `events_from_states` (exact on 5,000+ real transitions, tested). `reward="learned"` keeps the model heads (ablation); the CSV gets a `wm_reward` column. **Deviation from STORM** (which learns its reward): the learned head's errors were exploited by the argmax over 200 sequences.
+- 151 tests pass.
+
+**Go/no-go on val (100 maps, N=200, H=8, v3, 1 worker, disagreement off), Model D:**
+
+| agent | both escape | one escapes | both die | time-outs | deaths | steps | ms/decision |
+|---|---|---|---|---|---|---|---|
+| A\* | 46% | 40% | 14% | 0% | 0.68 | 20.9 | 0.4 |
+| real-sim v3 | 63% | 25% | 8% | 4% | 0.42 | 35.6 | 367 |
+| Model D, learned reward | 6% | 56% | 35% | 3% | 1.26 | 47.0 | 122 |
+| **Model D, event reward** | **46%** | 31% | 22% | 1% | 0.76 | 29.5 | 147 |
+
+Paired both escape: D-events vs A\* 0.0 ± 6.2 (19 vs 19 maps); vs real-sim -17.0 ± 6.0 (11 vs 28); vs D-learned-reward +40.0 ± 5.1 (41 vs 1). D-events has more both-die maps than A\* (+8.0 ± 5.3) and than real-sim (+14.0 ± 4.5), and 8.5 more steps than A\*.
+
+**Model S, event reward** (rerun after a memory stop): 10% both escape, 18% one escapes, 72% both die, 0% time-outs, 1.62 deaths, 31.0 steps, 154 ms/decision. Paired: vs A\* -36.0 ± 5.4 (3 vs 39 maps); vs real-sim -53.0 ± 5.6 (3 vs 56); vs D-events -36.0 ± 5.6 (4 vs 40). CSV: `results/exp4_mpc_learned_s_events_default_val.csv`.
+
+**Rank correlation, 50 held-out roots (one per WM_VAL map; `results/scratch/exp4/rank_corr.py`):** Spearman(learned score, true-simulator score averaged over 8 futures) over the learned planner's top-10 sequences: D +0.29 (positive in 66% of states), S +0.04 (52%). True score of the learned top-10: D 5.78, S 3.80; all 200 sequences 1.35; true top-10 8.97.
+
+**Model S diagnosis (`results/scratch/exp4/s_zombie_diag.py`, same roots and sequences):** zombies vanish in S's imagination. The alive-zombie count drops by 0.51 / 1.04 / 1.16 after 1 / 4 / 8 steps (D: 0.19 / 0.35 / 0.43, mostly real shots). 77% of S's imagined kills happen without a shot (D: 3%). Under the event reward each vanished zombie scores as a kill (+2) and stops doing damage, so S's planner is pulled toward zombies. This is consistent with Phase C (S k=8 zombie F1 0.08 vs floor 0.31). Proposed, not applied: tie the kill event to shots (the rule allows at most one kill per shooter with ammo) and keep S's zombie count to "previous count minus kills" when decoding.
+
+---
+
+## 2026-11-29 (evening): Model D infection fix, Phase D backend, go/no-go on val: NO-GO
+**What changed (nothing committed):**
+- Model D infection loss is now summed over cells per sample, as Model S does (it was a mean). Retrained D members 0-2 (3.0 / 2.6 / 3.0 min). Old checkpoints are kept in `checkpoints/world_model/d_v1_mean_infection_bce/`; old Phase C rows are relabelled `d_v1_meanbce` in `results/exp4_model_eval.csv`. Now: non-infectable cells get p 0.0001 (was 0.0055); cells with 1 / 2 / 3 infected neighbours get 0.040 / 0.097 / 0.129 (true 0.050 / 0.098 / 0.143). New-infection F1 at k = 4 / 8 is 0.204 / 0.334 vs floor 0.199 / 0.340 (was 0.057 / 0.099); at k = 1 it is 0.044 vs 0.080 (about 0.3 new infections per state, so k = 1 F1 is noisy).
+- **Model S deviation, restated:** G = 4 latent groups (x C = 16), not the suggested G = 2. With G = 2 the encoder saturated (max prob 0.991) and reconstructed only about half the survivor cells of 100 states; G = 4 reconstructs all of them.
+- Phase D backend:
+  - `world_model/rollout.py`: `LearnedDynamics` (one batched forward pass per step, common random numbers through seeded uniforms, root-only reads). Batched torch versions of hint_move / zombie_in_line / reactive_actions, tested identical to the numpy rules on 200 states (with and without cover fire) and on Model S decoded states.
+  - `agents/mpc_learned.py`, registered as `mpc_learned`: the same `MPCAgent`, preset v3, backend swapped.
+  - ms/decision at N=200, H=8: D 128 / S 146 without the disagreement pass, 349 / 475 with it (real-simulator v3: 421). lam = 0 runs skip the pass; decisions are identical either way (tested). Recorded as the `wm_disagreement` CSV column.
+- `experiments/collect_data.py` is crash-safe: chunks go to `<out>.parts/` atomically, `--resume` skips finished ones (a test checks that a stop loses at most the chunk in progress and the resumed data is identical), and torch mixes are capped at 1 worker. Round 2 was stopped by the memory rule (2 workers x 1.4 GB) and not restarted.
+- 146 tests pass.
+
+**Go/no-go, original val split (100 maps), N=200, H=8, preset v3, 1 worker, disagreement pass off:**
+
+| agent | both escape | one escapes | both die | time-outs | steps | ms/decision |
+|---|---|---|---|---|---|---|
+| A\* (`exp1_astar_default_val.csv`) | 46% | 40% | 14% | 0% | 20.9 | 0.4 |
+| real-sim planner v3 (`exp4_mpc_v3_truesim_default_val.csv`, new run) | 63% | 25% | 8% | 4% | 35.6 | 367 |
+| learned, Model D | 6% | 56% | 35% | 3% | 47.0 | 122 |
+| learned, Model S | 6% | 23% | 67% | 4% | 39.6 | 151 |
+
+Paired both-escape: D vs A\* -40.0 ± 5.5 (3 vs 43 maps), S vs A\* -40.0 ± 5.1 (1 vs 41), D vs real-sim -57.0 ± 5.4 (2 vs 59), S vs real-sim -57.0 ± 5.0 (0 vs 57). Real-sim v3 vs A\*: +17.0 ± 6.7.
+
+**Diagnosis (Model D):**
+- Not a backend bug. On 18 bench states the learned planner's chosen sequences score, under the true simulator, about as well as sequences chosen by the true simulator under a different random future.
+- The failure is closed-loop, through the reward head. Its per-step error is noisy (MAE 0.24 on quiet steps, where the truth is exactly -0.1) and deaths are under-predicted by about 3 points (S: 2.8). Argmax over 200 sequences picks those errors (the optimizer's curse).
+- Seed 1000 trace: survivor 1, next to a closed exit, walks into zombies while the score jumps to 35, and dies. Survivor 2 then waits next to the open exit for 30+ steps without evacuating. The model predicts the evacuation correctly (r 9.6, term), but waiting scores about +0.3/step plus the leaf (about 11.8) against 9.6 for leaving; with the true simulator the margin is only about 1 point (8.7 vs 9.9).
+
+**Open / next (team decision):** fix the reward path before any headline run, e.g. compute reward from the predicted events with the env's reward function (or a learned linear head over predicted events), and/or train the reward head with more weight on deaths. Round 2 and Phase E are on hold.
+
+---
+
+## 2026-11-29 (later): Exp 4 Phases A-C: data, two world models, model evaluation
+**Scope change (user request):** a categorical-latent world model ("Model S", STORM adapted to a grid game) is now in scope for Exp 4. Requirements §13 and CLAUDE.md are updated; the transformer sequence model stays out of scope. Model D is our variant: a direct CNN with no latent.
+
+**What changed (nothing committed):**
+- **Phase A, data.** `experiments/collect_data.py` (headless, spawn workers). Round 1 mix: random 16%, A\* with per-episode epsilon ~ U[0.1, 0.3] 48%, planner with v3 rules at N=32, H=4 (true simulator) 36%. `data/wm_train_default_8x8.npz` holds 54,220 transitions (2,187 episodes) on `WM_TRAIN` seeds, and `data/wm_val_default_8x8.npz` holds 7,446 transitions on `WM_VAL`. `--config` and `--grid-size` flags collect ablation data. New seed constants `WM_TRAIN = TRAIN[:900]` and `WM_VAL = TRAIN[900:]`, outside `SPLITS`. Added dataset fields: `episode_id`, `epsilon`, `surv_pos`, `next_surv_pos`, plus metadata (`docs/interfaces.md` §6).
+- **Phase B, models.**
+  - `world_model/tensors.py` (batched `TState`, input planes equal to the new `state_encoding.wm_state_planes` / `wm_action_planes`), `dataset.py` (loader; next item maps exclude supply drops), `models.py` and `train.py`.
+  - Training is crash-safe: a per-epoch `.json` log, a `_last.pt` state with optimizer and RNG, and `--resume`. The 20-minute cap is per member, and early stopping uses `WM_VAL`.
+  - Model D: two stages. Stage 1 predicts next survivor cells (spatial softmax), per-zombie shot-dead flag and 5-way move gathered at the zombie's cell (slot identity kept), and per-cell new infection. Stage 2 is conditioned on the sampled next planes and predicts hp and ammo change, evac, gate, reward (a per-cell map summed, plus bias) and termination. Sampled zombie moves get the env's validity rule (blocked means stay) so states stay consistent. 551k params.
+  - Model S: encoder, per-cell latents G=4 x C=16, 1% unimix, straight-through. Dynamics: on one-hot latents + static walls/exit planes + action planes, gives next-latent logits, reward and termination. Decoder gives the state arrays. Loss: recon(s_t) + recon(s_t+1) + reward MSE + termination BCE + 0.5 max(1, KL(sg q || p)) + 0.1 max(1, KL(q || sg p)), KL summed per sample, with the KL weights ramped 0 -> target over the first 20% of the epoch budget. 1.01M params.
+  - Deviations from STORM, all documented: no transformer (one-step dynamics on the latent grid), no pixels (a grid-state encoder), no actor-critic (the MPC planner), static map planes fed to dynamics and decoder, G=4 instead of the suggested G=2 (with G=2 the encoder saturated and reconstructed only about half the survivor cells on 100 states; G=4 reconstructs all).
+  - Training (RTX 3050): D members 0/1/2 best val 1.234 / 1.281 / 1.335 in 12.7 (partly CPU, resumed after the memory stop) / 2.6 / 4.3 min. S members 0/1/2 best val 12.80 / 12.47 / 12.66, each stopped by the 20-minute cap (about 52 epochs at 22 s) while still improving slowly.
+  - Model S reconstruction on WM_VAL (member 0): mode latents pos 1.000, hp 0.990, zombies exact 0.998; sampled latents pos 1.000, hp 0.983, zombies exact 0.970. One-step prior (sampled): pos 0.989, hp 0.882, infection cells 0.992, zombie cells 0.979.
+- **Phase C, `experiments/eval_world_model.py` -> `results/exp4_model_eval.csv`** (360 rows): 9 conditions x 2 policies (A\*, cheap planner) x 50 maps, k = 1, 2, 4, 8 open loop, both heads, plus a `sim_resample` reference row (the true simulator with a different random future = the floor any model shares) and ensemble disagreement vs error (Spearman). Trajectories are cached in `results/scratch/exp4_traj/`.
+- Tests: `tests/test_world_model.py` (20 tests: data shapes and the terminated/truncated split, drops excluded, plane parity, fully convolutional forward on 8/10/12, deterministic given a seed, overfitting 100 transitions for both models, training smoke, crash-safe resume with KL warm-up, ST sampling, KL = 0 for q = p, decode-encode reconstruction). Full suite: 135 pass.
+
+**Phase C results (model_val, planner trajectories, stochastic head):**
+
+| | k=1 surv | k=1 term F1 | k=1 zombie F1 | k=1 reward MAE | k=8 surv | k=8 hp MAE | k=8 zombie F1 | k=8 return MAE |
+|---|---|---|---|---|---|---|---|---|
+| sim_resample (floor) | 0.997 | 0.97 | 0.66 | 0.10 | 0.86 | 0.77 | 0.31 | 2.86 |
+| Model D | 0.994 | 0.97 | 0.58 | 0.26 | 0.88 | 0.71 | 0.21 | 2.87 |
+| Model S | 0.985 | 0.94 | 0.57 | 0.39 | 0.85 | 0.66 | 0.08 | 2.98 |
+
+- One-step survivor match: D 0.994, S 0.985, a gap of 0.01, so Model S stays a full model under the pre-agreed rule (demote it only if the gap is > 0.10). Termination F1 is >= 0.94 for both. Neither is "poor".
+- Generalization (k=1 surv / k=4 surv, planner trajectories): every shifted 8x8 config keeps k=1 at 0.97-0.99. k=4 is lowest with more zombies (D 0.87, S 0.86; floor 0.91). Zero-shot 10x10 and 12x12: positions hold (D 0.99-1.00, S 0.98), but reward MAE grows (12x12: D 0.80, S 2.25, floor 0.11). The summed per-cell reward map does not transfer cleanly to bigger grids.
+- Disagreement: Spearman with member-0 error is 0.2-0.47 in every condition (positive, moderate). D's disagreement rises with more zombies (0.16 vs 0.06) and on 10x10/12x12 (0.12/0.15); S's rises sharply on 12x12 (2.8-3.0 vs 0.27). Error scales differ between the models, so compare disagreement within a model.
+
+**Open problems:**
+- **Model D's infection head is blurry.** It is calibrated on average (mean p 0.0063 vs actual 0.0060), but gives 0.0055 to cells that cannot be infected and 0.012 to cells whose true probability is 0.05. So its new-infection F1 is 0.01 vs the 0.08 floor (Model S: 0.05-0.07). Cause: the infection BCE is a mean over cells, so its gradient is small next to the other terms. Proposed fix: sum it over cells per sample, then retrain D (about 20 min for 3 members).
+- Model S loses zombies over long rollouts (k=8 zombie F1 0.08 vs floor 0.31).
+- Model S was capped at 20 min per member while still improving.
+- Round 2 (data from the planner running on the learned model) needs the Phase D backend, so the before/after model error is not reported yet.
+
+**Next:** decide the D infection fix, then Phase D (`LearnedDynamics`, batched torch rules, parity tests, ms/decision), then round 2 and Phase E.
 
 ---
 
