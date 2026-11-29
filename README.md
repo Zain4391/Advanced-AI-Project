@@ -9,7 +9,7 @@ This is a course project on **learning to play by imagining**. Can an agent lear
 | # | Agent | Idea | Status |
 |---|---|---|---|
 | 1 | **A\*** | Plans a route on the current map each step; one planner per survivor | ✅ done |
-| 2 | **Q-learning** | Two independent tabular learners sharing a team reward | ✅ learns (12–18% both escape, from 0% untrained) |
+| 2 | **Q-learning** | Two independent tabular learners sharing a team reward | ✅ done: 9.1% both escape on 500 test maps (mean of 3 training seeds, range 7.4–10.4%; 0% untrained) vs A\* 47.0% |
 | 3 | **True-dynamics MPC** | Random-shooting planner over joint actions using the real simulator | ✅ done: planner v3 68% both escape on 500 test maps vs A\* 47% (+21 ± 3 points, paired) |
 | 4 | **Learned-model MPC** | The same planner, imagining futures with a learned (STORM-inspired) world model | ⬜ |
 | 5 | **Uncertainty-aware MPC** | Agent 4 plus an ensemble-disagreement penalty (our improvement) | ⬜ |

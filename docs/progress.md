@@ -12,7 +12,7 @@ Newest entry at the top. At the end of every work session (human or Claude), add
 | Pygame play (`scripts/play.py`) | P1 | ✅ basic version |
 | A\* agent | P1 | ✅ `agents/astar_agent.py`; val: 46% success / 40% partial / 14% lost |
 | Eval harness + seeds | P2 | ✅ `harness.py`, `seeds.py`, `run_benchmark.py` (CLI → CSV) |
-| Q-learning (2 independent learners) | P2 | 🟡 learns the full game: 12-18% both escape, 33-44% one escapes (before the fix: 0%); A\* gets 46%. See the second 2026-11-24 entry |
+| Q-learning (2 independent learners) | P2 | ✅ 3 training seeds. test_large: **9.1% both escape (range 7.4-10.4)**, 37.3% one escapes, 53.0% both die; A\* 47.0%. Pooled vs A\* -37.9 points, CI [-41.7, -34.1]. See the 2026-11-30 Exp 2 entry |
 | Plots / tables | P2 | 🟡 `analysis/plots.py curve` (learning curve) |
 | Data collection | P3 | ✅ round 1: 54,220 train + 7,446 model-val transitions (`experiments/collect_data.py`); round 2 waits for the learned planner (Phase D) |
 | World model (CNN + ensemble) | P3 | 🟡 Model D (direct CNN) and Model S (STORM-style latents), K=3 each, trained; Phase C evaluated (`results/exp4_model_eval.csv`); planner backend (Phase D) next |
@@ -28,6 +28,31 @@ Newest entry at the top. At the end of every work session (human or Claude), add
 
 ## Known performance notes
 - True simulator: ~3.4k steps/s, so MPC with N=200, H=6 takes about 350 ms per decision on CPU. Optimize later if needed (vectorize zombie moves, or roll out N states as a batch).
+
+---
+
+## 2026-11-30: Exp 2 finished, Q-learning with 3 training seeds on val_large and test_large
+**What changed (nothing committed):**
+- **Seed 0 checked:** its checkpoint stores `--curriculum --episodes 7000 --run-seed 0` with every other flag at its default (features `compact_t`, shaping 10, hint prior 0.5, SHOOT mask, alpha 0.2 with decay 0.02 down to 0.02, gamma 0.98, absorbing key). It was written at 01:17 on 11-24, 13 minutes before the Q-learning code was committed, so it was retrained with the current code under a separate tag. Both Q-tables are bit-identical (20,301 / 20,084 states, same 455,474 env steps) and the curve CSV differs only in `wall_time_s`, so the existing seed 0 is current and was kept. The verification copies are in `results/scratch/qlearning_verify/`.
+- **Seeds 1 and 2 trained** the same way (`python -m experiments.train_qlearning --curriculum --episodes 7000 --run-seed 1`, then 2): `checkpoints/qlearning/default_seed{1,2}.pkl`, `results/exp2_qlearning_curve_default_seed{1,2}.csv`. Final greedy on val (100 maps): seed 1 12% / 34% / 54%, seed 2 13% / 39% / 48% (seed 0: 12% / 41% / 45%).
+- **Evaluated** through `run_benchmark` (`--agent qlearning --checkpoint ... --agent-seed k --exp exp2`): `results/exp2_qlearning_default_{val_large,test_large}_seed{0,1,2}.csv`. test_large was run only after all three seeds finished training, once each.
+- `analysis/plots.py curve`: each seed as a thin line, the mean as a thick line, a min-to-max band; saved as PNG and SVG (`results/figures/exp2_learning_curve.{png,svg}`). Aggregation script: `results/scratch/qlearning_aggregate.py`.
+- No change to the Q-learning agent, features, rewards or training settings.
+
+**Results (mean over 3 training seeds, range min-max; A\* on the same maps):**
+
+| split | both escape | one escapes | both die | time-out | return | A\* both escape |
+|---|---|---|---|---|---|---|
+| val_large (300) | 11.4% (9.7-12.7) | 36.8% (34.3-39.0) | 50.8% (49.7-52.7) | 1.0% (0.7-1.3) | -14.41 (-14.74 to -13.76) | 44.0% |
+| test_large (500) | **9.1% (7.4-10.4)** | 37.3% (35.6-38.8) | 53.0% (51.2-56.4) | 0.7% (0.6-0.8) | -15.39 (-16.77 to -14.61) | 47.0% |
+
+Per seed vs A\* (paired over maps, both escape): val_large -31.3 ± 3.4 / -32.0 ± 3.1 / -34.3 ± 3.4 points; test_large -37.6 ± 2.5 / -36.6 ± 2.5 / -39.6 ± 2.3 (maps won only by Q vs only by A\*: 21 vs 209, 20 vs 203, 8 vs 206).
+
+Pooled over the 3 training runs (n = 3, standard error from the spread between runs, 95% t-interval with 2 df):
+- val_large: both escape -32.6 points, se 0.9, CI [-36.5, -28.6]; both die +36.8, CI [+32.7, +40.9]; return -18.1, CI [-19.5, -16.7].
+- test_large: both escape **-37.9 points, se 0.9, CI [-41.7, -34.1]**; both die +40.2, CI [+32.9, +47.5]; return -20.1, CI [-23.0, -17.1].
+
+**For the report:** Q-learning clearly learns (0% untrained, about 10% both escape on 500 unseen maps, the three seeds within 3 points of each other), but stays far below A\*. Its failures are deaths: half the maps end with both survivors dead, against 13% for A\*. The val (100 map) numbers of 12-18% reported earlier were on the smaller split; test_large is the number to quote.
 
 ---
 

@@ -4,7 +4,8 @@
     python -m analysis.plots curve --pattern "results/exp2_qlearning_curve_default_seed*.csv"
     python -m analysis.plots accuracy                       # Exp 4 model error vs planning success
 
-Curves from several run seeds are averaged (mean +/- std band). A* and random reference
+Curves from several run seeds: each seed as a thin line, the mean as a thick line and a
+min-to-max shaded band; saved as PNG and SVG. A* and random reference
 lines come from results/exp1_*_default_val.csv when those files exist.
 """
 from __future__ import annotations
@@ -52,9 +53,11 @@ def learning_curve(pattern: str, out: str | Path, title: str = "Independent Q-le
         (axes[1], "eval_return", "return", "Team return"),
     ):
         y = stack(key)
-        m, s = y.mean(0), y.std(0)
-        ax.plot(ep, m, color="#3b82f6", lw=2, label=f"Q-learning (n={len(runs)} seeds)")
-        ax.fill_between(ep, m - s, m + s, color="#3b82f6", alpha=0.2, lw=0)
+        m = y.mean(0)
+        for k, row in enumerate(y):            # each training seed, thin
+            ax.plot(ep, row, color="#3b82f6", lw=0.7, alpha=0.35, label="single seed" if k == 0 else None)
+        ax.plot(ep, m, color="#3b82f6", lw=2, label=f"Q-learning mean (n={len(runs)} seeds)")
+        ax.fill_between(ep, y.min(0), y.max(0), color="#3b82f6", alpha=0.15, lw=0, label="min to max")
         if key == "eval_success":
             p = stack("eval_partial").mean(0)
             ax.plot(ep, p, color="#f59e0b", lw=1.5, ls="--", label="one escapes (partial)")
@@ -73,6 +76,7 @@ def learning_curve(pattern: str, out: str | Path, title: str = "Independent Q-le
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out, dpi=150)
+    fig.savefig(out.with_suffix(".svg"))       # vector copy for the report
     plt.close(fig)
     return out
 
