@@ -26,8 +26,13 @@ Implements the Dynamics protocol (docs/interfaces.md §7b) and returns a Rollout
   learned reward head's errors (noisy quiet steps, deaths under-predicted by ~3 points) were
   exploited by the argmax over 200 sequences (go/no-go on val: 6% both escape, 2026-11-29).
 - Exp 4 rolls out with ensemble member 0 only (members="0"); disagreement[N] is still filled
-  (sum over the rollout steps of the across-member variance of the predicted next-state
-  probabilities, as in experiments/eval_world_model.py) for Exp 5, which sets lam > 0.
+  for Exp 5 (lam > 0 or beta > 0 in the planner). dis_measure="jsd" (default, Exp 5): the
+  discounted sum over steps of gamma^t * u_t / dis_scale, where u_t is the generalized
+  Jensen-Shannon divergence of the members' categorical heads on the same imagined state
+  (world_model/uncertainty.py) and dis_scale normalises it (median over held-out root states, so
+  lam is in score units per "typical" disagreement). dis_measure="variance": the Exp 4 measure,
+  the undiscounted sum of the across-member variance of the predicted next-state probabilities
+  (as in experiments/eval_world_model.py).
   members="all" rolls out the mean prediction of all members instead (ablation): each member
   steps from the same state and the next state is the member-0 sample, with reward and
   termination averaged.
@@ -44,6 +49,7 @@ from env.config import SHOOT, WAIT
 
 from .models import load_checkpoint
 from .tensors import TState, from_envstates
+from .uncertainty import step_disagreement
 
 HINT = 6            # mpc_planner.HINT (kept equal by a test; importing agents here would be circular)
 BIG = 1 << 30
@@ -184,7 +190,8 @@ class LearnedDynamics:
     """Dynamics protocol backed by a learned world model (Model D or Model S)."""
 
     def __init__(self, checkpoints, members: str = "0", head: str = "stochastic", device=None,
-                 compute_disagreement: bool = True, reward: str = "events", zombie_rule: bool = True):
+                 compute_disagreement: bool = True, reward: str = "events", zombie_rule: bool = True,
+                 dis_measure: str = "jsd", dis_gamma: float = 0.98, dis_scale: float = 1.0):
         if isinstance(checkpoints, (str, Path)):
             checkpoints = [checkpoints]
         members = str(members)
@@ -195,6 +202,11 @@ class LearnedDynamics:
         if reward not in ("events", "learned"):
             raise ValueError("reward must be 'events' or 'learned'")
         self.reward = reward
+        if dis_measure not in ("jsd", "variance"):
+            raise ValueError("dis_measure must be 'jsd' or 'variance'")
+        if not dis_scale > 0:
+            raise ValueError("dis_scale must be > 0")
+        self.dis_measure, self.dis_gamma, self.dis_scale = dis_measure, float(dis_gamma), float(dis_scale)
         # zombie-count rule (Model S decoding): zombies only leave the board when shot
         self.zombie_rule = zombie_rule
         self.device = torch.device(device) if device else default_device()
@@ -302,7 +314,10 @@ class LearnedDynamics:
             if self.reward == "events":            # game reward rule on the predicted state (default)
                 r, term = event_reward(ts, s1, cfg, a)
                 r = r.float()
-            if self.compute_disagreement:
+            if self.compute_disagreement and self.dis_measure == "jsd":
+                d = step_disagreement(self.models, ts, a, cfg, s1) * (self.dis_gamma ** t / self.dis_scale)
+                dis = dis + torch.where(done, torch.zeros_like(d), d)
+            elif self.compute_disagreement:
                 d = disagreement_t([m.marginals(ts, a, cfg) for m in self.models])
                 dis = dis + torch.where(done, torch.zeros_like(d), d)
             trunc = s1.t >= cfg.max_steps

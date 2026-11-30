@@ -11,7 +11,7 @@ This is a course project on **learning to play by imagining**. Can an agent lear
 | 1 | **A\*** | Plans a route on the current map each step; one planner per survivor | ✅ done |
 | 2 | **Q-learning** | Two independent tabular learners sharing a team reward | ✅ done: 9.1% both escape on 500 test maps (mean of 3 training seeds, range 7.4–10.4%; 0% untrained) vs A\* 47.0% |
 | 3 | **True-dynamics MPC** | Random-shooting planner over joint actions using the real simulator | ✅ done: planner v3 68% both escape on 500 test maps vs A\* 47% (+21 ± 3 points, paired) |
-| 4 | **Learned-model MPC** | The same planner, imagining futures with a learned (STORM-inspired) world model | ⬜ |
+| 4 | **Learned-model MPC** | The same planner, imagining futures with a learned (STORM-inspired) world model | ✅ done: 41.2% both escape on 500 test maps vs A\* 47.0% (−5.8 ± 2.8 points, paired) and the real-simulator planner 68.4% |
 | 5 | **Uncertainty-aware MPC** | Agent 4 plus an ensemble-disagreement penalty (our improvement) | ⬜ |
 
 Base paper: *STORM: Efficient Stochastic Transformer based World Models for Reinforcement Learning* (Zhang et al., NeurIPS 2023), simplified to a grid-state CNN world model with MPC. Full spec: [`Requirements.md`](Requirements.md).
@@ -154,7 +154,7 @@ What makes it learn (details in `docs/progress.md`, 2026-11-24):
 | True-dynamics MPC, planner v1 | 44% | 30% | 19% | 1.7 ± 20.4 | 38 | 608¹ |
 | True-dynamics MPC, **planner v2** (reactive rollouts) | 61% | 26% | 9% | 10.2 ± 17.7 | 36 | 445 |
 
-The Q-learning row comes from single runs of the curriculum recipe (a scaled-down CLI run and a staged run with 7000 full-game episodes), with about ±4 points of noise from 100 maps. Replace it with the mean ± std over seeds 0–2 once you have run them.
+The Q-learning row comes from single early runs on 100 maps. The final numbers (3 training seeds, val_large and test_large) are in the large-splits table below.
 
 ¹ Measured with 8 worker processes sharing the CPU; 355 ms with 4 workers on test.
 
@@ -169,8 +169,14 @@ The Q-learning row comes from single runs of the curriculum recipe (a scaled-dow
 | MPC **planner v3** (v2 + dynamic_hint) | val_large (300) | 68.3% | 19.7% | 9.0% | 3.0% | 34.7 | 390 |
 | A\* | **test_large (500)** | 47.0% | 40.2% | 12.8% | 0% | 20.1 | 0.8 |
 | MPC **planner v3** | **test_large (500)** | **68.4%** | 22.8% | **6.0%** | 2.8% | 32.0 | 421 |
+| Q-learning, mean of 3 training seeds (range) | val_large (300) | 11.4% (9.7–12.7) | 36.8% | 50.8% | 1.0% | 34.5 | 0.1 |
+| Q-learning, mean of 3 training seeds (range) | **test_large (500)** | 9.1% (7.4–10.4) | 37.3% | 53.0% | 0.7% | 33.7 | 0.1 |
+| **Learned-model MPC** (Model D ensemble, N=200, H=8) | val_large (300) | 45.0% | 26.3% | 26.0% | 2.7% | 28.6 | 383 |
+| **Learned-model MPC** (Model D ensemble, N=200, H=8) | **test_large (500)** | **41.2%** | 32.6% | 24.8% | 1.4% | 29.0 | 368 |
 
 **Planner v3** fixes how the rollouts steer: in v2 every simulated step used the exit direction measured once at the current position, which is wrong after the first corner, so v2 bumped into walls on 19% of survivor-steps and timed out on 8% of maps. v3 re-measures the exit direction at each simulated step (a rule on positions, walls and the static exit-distance map, which the learned model can use too). On test_large, run once after freezing v3 on val_large, it beats A\* by **21.4 ± 2.9 points** both escape (95% CI [15.8, 27.0]; 168 maps won only by v3, 61 only by A\*; sign test p < 0.0001) and has half as many maps where both die (6.0% vs 12.8%). It is still slower (32 steps vs 20) and times out on 2.8% of maps. Like v2, it builds in two hand-written rules (A\*'s reactive shot and the exit hint), so this is planning plus domain rules against A\*.
+
+**Learned-model MPC (Exp 4)** is the same v3 planner with the real simulator replaced by a learned world model: Model D, a direct CNN on the grid state (our variant; Model S, the STORM-style latent model, is a reported ablation). Each imagined rollout uses a randomly chosen member of a 3-model ensemble, and imagined rewards come from the game's own reward rule applied to the predicted states, because a learned reward head was exploited by the planner. Run once on test_large, it reaches **41.2%** both escape: **−5.8 ± 2.8 points vs A\*** (95% CI [−11.3, −0.3]; 86 maps won only by the learned planner, 115 only by A\*) and **−27.2 ± 2.6 vs the real-simulator planner** (CI [−32.2, −22.2]; 33 vs 169). On val_large it tied A\* (+1.0 ± 3.7). Learning the model costs most of the real simulator's advantage, mainly through deaths (both die 24.8% vs 6.0%), at a similar cost per decision (368 vs 421 ms).
 
 ```bash
 python -m experiments.run_benchmark --agent mpc --split test_large --exp exp3 --workers 4 --agent-kwargs "preset=v3" --out results/exp3_mpc_v3_default_test_large.csv

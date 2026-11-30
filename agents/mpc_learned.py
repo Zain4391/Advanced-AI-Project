@@ -15,6 +15,9 @@ from __future__ import annotations
 from .mpc_planner import PLANNER_PRESETS, MPCAgent
 
 DEFAULT_PATTERN = "checkpoints/world_model/{model}_m{member}.pt"
+#: Exp 5 disagreement scale: the median discounted JSD u_i of sampled sequences over held-out root
+#: states (results/scratch/exp5/dis_scale.py), so lam and beta act on u / median. None = 1.0.
+DIS_SCALE = {"d": 0.0806917}   # round-2 Model D, trajectory-sample, v3, N=200, H=8 (2026-12-01)
 
 
 class MPCLearnedAgent(MPCAgent):
@@ -23,7 +26,8 @@ class MPCLearnedAgent(MPCAgent):
 
     def __init__(self, model: str = "d", checkpoint: str | None = None, ensemble: int = 3, members: str = "0",
                  head: str = "stochastic", device: str | None = None, compute_disagreement: bool = True,
-                 reward: str = "events", zombie_rule: bool = True,
+                 reward: str = "events", zombie_rule: bool = True, dis_measure: str = "jsd",
+                 dis_scale: float | None = None,
                  preset: str = "v3", n_samples: int | None = None, horizon: int | None = None, seed: int = 0,
                  **planner_kw):
         from world_model.rollout import LearnedDynamics
@@ -32,23 +36,30 @@ class MPCLearnedAgent(MPCAgent):
             ckpts = [pattern.format(model=model, member=k) for k in range(int(ensemble))]
         else:
             ckpts = [pattern]
+        settings = dict(PLANNER_PRESETS[preset])
+        gamma = planner_kw.get("gamma", settings["gamma"])
+        if dis_scale is None:
+            dis_scale = DIS_SCALE.get(model) or 1.0
         dyn = LearnedDynamics(ckpts, members=str(members), head=head, device=device,
                               compute_disagreement=compute_disagreement, reward=reward,
-                              zombie_rule=zombie_rule)
-        settings = dict(PLANNER_PRESETS[preset])
+                              zombie_rule=zombie_rule, dis_measure=dis_measure, dis_gamma=gamma,
+                              dis_scale=dis_scale)
         if n_samples is not None:
             settings["n_samples"] = int(n_samples)
         if horizon is not None:
             settings["horizon"] = int(horizon)
         settings.update(planner_kw)
         super().__init__(seed=seed, dynamics=dyn, **settings)
+        if (self.lam or self.beta) and not dyn.compute_disagreement:
+            raise ValueError("lam > 0 or beta > 0 needs the disagreement pass (compute_disagreement=True, >= 2 members)")
         base = PLANNER_PRESETS[preset]
         same = all(settings[k] == base[k] for k in base)
         self.preset = preset if same else f"{preset}_N{self.n_samples}_H{self.horizon}"
         self.wm = {"wm_model": dyn.kind, "wm_checkpoint": ckpts[0], "wm_ensemble": len(ckpts),
                    "wm_members": members, "wm_head": head,
                    "wm_disagreement": int(dyn.compute_disagreement), "wm_reward": reward,
-                   "wm_zombie_rule": int(zombie_rule and dyn.kind == "s")}
+                   "wm_zombie_rule": int(zombie_rule and dyn.kind == "s"),
+                   "wm_dis_measure": dis_measure, "wm_dis_scale": dyn.dis_scale}
 
     @property
     def csv_extra(self) -> dict:

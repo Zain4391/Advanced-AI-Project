@@ -16,7 +16,7 @@ Newest entry at the top. At the end of every work session (human or Claude), add
 | Plots / tables | P2 | 🟡 `analysis/plots.py curve` (learning curve) |
 | Data collection | P3 | ✅ round 1: 54,220 train + 7,446 model-val transitions (`experiments/collect_data.py`); round 2 waits for the learned planner (Phase D) |
 | World model (CNN + ensemble) | P3 | 🟡 Model D (direct CNN) and Model S (STORM-style latents), K=3 each, trained; Phase C evaluated (`results/exp4_model_eval.csv`); planner backend (Phase D) next |
-| MPC: true dynamics / learned / uncertainty | P3 | ✅ true dynamics (Exp 3), **planner v3** (`preset=v3` = v2 + dynamic exit hint): test_large (500 maps) 68.4% / 22.8% / 6.0% (2.8% truncated) vs A\* 47.0% / 40.2% / 12.8%, paired +21.4 ± 2.9 points, CI [15.8, 27.0], 168 vs 61 maps, p < 0.0001; 32 steps vs 20; 421 ms/decision. Learned / uncertainty ⬜ |
+| MPC: true dynamics / learned / uncertainty | P3 | ✅ true dynamics (Exp 3), **planner v3** (`preset=v3` = v2 + dynamic exit hint): test_large (500 maps) 68.4% / 22.8% / 6.0% (2.8% truncated) vs A\* 47.0% / 40.2% / 12.8%, paired +21.4 ± 2.9 points, CI [15.8, 27.0], 168 vs 61 maps, p < 0.0001; 32 steps vs 20; 421 ms/decision. Learned (Exp 4) ✅ test_large: **41.2% both escape** vs A\* 47.0% (-5.8 ± 2.8 points, CI [-11.3, -0.3]) and real-sim v3 68.4% (-27.2 ± 2.6); 368 ms/decision. Uncertainty (Exp 5) 🟡 part 1 built (JSD measure, lam penalty, beta shrinkage; danger calibration done, +522 ms/decision for the pass); lam choice and val_large runs next |
 | Side-by-side demo viewer | P1 | ⬜ |
 | Report / slides | All | ⬜ |
 
@@ -28,6 +28,71 @@ Newest entry at the top. At the end of every work session (human or Claude), add
 
 ## Known performance notes
 - True simulator: ~3.4k steps/s, so MPC with N=200, H=6 takes about 350 ms per decision on CPU. Optimize later if needed (vectorize zombie moves, or roll out N states as a batch).
+
+---
+
+## 2026-12-01: Exp 5 part 1: danger calibration, disagreement measure, penalty and shrinkage (no runs)
+**What changed (nothing committed; no benchmark run, no test_large, no change to env rules, rewards, Exp 4 models or checkpoints):**
+- `world_model/uncertainty.py`: u_t = generalized Jensen-Shannon divergence across the K members (mean KL of each member to the mixture). Every member predicts its categorical heads on the same imagined state and action; the hp and evac heads condition on the shared sampled next state. Model D heads: survivor next cell, zombie slot [shot, 5 moves], hp change, evacuation, new infection per clean cell. JSD is averaged over the entities of each head, then over the heads present. The next state still comes from one member per row (trajectory sampling), so the measure never changes a rollout.
+- `LearnedDynamics(dis_measure="jsd" (default) | "variance", dis_gamma, dis_scale)`: `disagreement[i] = sum_t gamma^t u_t / dis_scale` (gamma = the planner's 0.98). `"variance"` is the old Exp 4 measure. `MPCLearnedAgent` uses `DIS_SCALE["d"] = 0.0807`, the median u_i of 20,000 sampled sequences (v3 sampler, N=200, H=8) at 100 root states the learned planner visited on WM_VAL maps (`results/scratch/exp5/dis_scale.py`; p25 0.049, p75 0.112, p95 0.180). So lam = 1 costs one score point per median disagreement.
+- Variant A (penalty): `score_i -= lam * u_i` (existing `lam`). Variant B (confidence shrinkage, `MPCAgent(beta=...)`; a WIMLE-inspired adaptation, not their method): `c_i = exp(-beta * u_i)`, `score_i' = b + c_i * (score_i - b)`, where b is the score of the exit-hint baseline sequence (`baseline_sequence`: root hint, then hint tokens) rolled out by the same backend under the same future. Both default to 0. With beta = 0 the old code path runs unchanged. `lam` or `beta` > 0 without the disagreement pass raises an error. New CSV columns: `beta`, `wm_dis_measure`, `wm_dis_scale`.
+- `tests/test_uncertainty.py` (14 tests): u = 0 for identical members and > 0 for different ones; the JSD grows with disagreement and reaches log K at maximum; entity and head masking; shapes; `dis_scale` scales u without changing the rollout; lam = 0 and beta = 0 give scores and decisions identical to the Exp 4 path (pass off); the penalty subtracts exactly lam * u; shrinkage with identical members is a no-op; no mutation of the live env (clone, get_state and reseed are forbidden). **171 tests pass.** Also checked: val_large seeds 4000-4002 replayed with the new code and the headline config match the Exp 4 CSV.
+- **Cost of the disagreement pass:** 372 -> 894 ms/decision (**+522 ms**, 24 WM_VAL root states, headline config, 1 GPU process). Each trajectory-sample group runs all 3 members (stage 1 + stage 2) on its rows at every step. Speed-up option, not done: step the 3 groups in lockstep so the pass runs once on all N rows.
+
+**Step 0, danger calibration** (`results/scratch/exp5/danger_calib.py` -> `results/exp5_danger_calibration.csv`; round-2 Model D, ensemble mean, 30 sampled next states per start point; truth = hp drops; steps with a medkit pickup are excluded). Predicted damage probability vs the actual damage rate for survivors within 2 tiles of a zombie (ECE in brackets):
+
+| states | k = 1 | k = 2 | k = 3 | adjacent, k = 1 |
+|---|---|---|---|---|
+| WM_VAL transitions (all policies) | 0.35 vs 0.39 (0.04) | | | 0.64 vs 0.71 (0.07) |
+| learned planner, WM_VAL maps (round-1 D trajectories) | 0.27 vs 0.30 (0.07) | 0.23 vs 0.25 | 0.22 vs 0.25 | 0.60 vs 0.67 (0.15) |
+| real-sim cheap planner / A\*, WM_VAL maps | 0.20 vs 0.22 / 0.24 vs 0.26 | 0.19 vs 0.18 / 0.23 vs 0.23 | 0.19 vs 0.16 / 0.21 vs 0.21 | 0.62 vs 0.68 / 0.53 vs 0.56 |
+| learned planner, val_large both-die episodes (78, replayed; all match the CSV) | 0.39 vs 0.48 (0.09) | 0.35 vs 0.44 | 0.32 vs 0.42 | 0.66 vs 0.81 (0.15) |
+
+- **Shape:** the model under-predicts damage near zombies. The 0.3-0.5 bin is hit 64-79% of the time and the 0.5-0.7 bin 78-85%; the 0.7-1.0 bin is calibrated. Some adjacent cases predicted below 5% are hit 6-20% of the time. Away from zombies it is calibrated: near infection 0.15 vs 0.15, safe 0.03 vs 0.04. The imagined rollout (argmax hp) gives the same numbers as the soft hp head, so the error comes from where the model puts zombies (move head), not from the hp head. The both-die rows are selected on bad outcomes and overstate the gap; the unselected learned-planner rows show it at 2-7 points.
+- **(c) Training data:** round 1 has 29,637 survivor-steps within 2 tiles of a zombie (11,644 adjacent) in 54,220 transitions, with a damage rate of 0.40. Round 2 has 5,686 (1,759 adjacent) in 13,901, rate 0.32. Near-contact data is not scarce.
+- **(d) Decision before the first death** (78 val_large both-die episodes): for the dying survivor and the action chosen, the model predicted damage with mean probability **0.68**. Only **3 of 81 (3.7%)** were below 0.2. One and two decisions earlier, 5.1% and 5.5% of the damaged survivors were below 0.2. So the deaths are mostly not model blind spots: the model expected the hit, and the planner took it anyway. Possible reasons, not tested: no safer option, the score's trade-off, or the argmax over 200 sequences each scored on a single sampled future.
+- **Verdict:** a moderate, one-sided under-prediction near zombies, not severe miscalibration. Smallest fix, **not applied** (it would force an Exp 4 rerun): one temperature/bias scalar on the zombie-move head, fitted on WM_VAL NLL. Temperature scaling of the hp head would not help: its soft and argmax outputs already agree.
+
+**Next (Exp 5 part 2, waiting for the user):** choose two lam values (and beta, if B is tried) on about 50 root states from val_large / model-val. Then two val_large runs under the adoption rule: paired both-escape gain >= 3 points over the existing lam = 0 run (`exp4_mpc_learned_d_ts_N200_H8_default_val_large.csv`) **and** both die not higher. Budget note: the pass more than doubles ms/decision (about 0.9 s), so a val_large run takes about 2 h on 1 worker unless the lockstep speed-up is done first. Then Exp 6.
+
+---
+
+## 2026-11-30 (night): Exp 4 headline on test_large (run once)
+**Run:** the fixed headline config (trajectory-sample ensemble over round-2 Model D members 0-2, N=200, H=8, v3 rules, event reward + kill rule, lam = 0, disagreement pass off, 1 worker, agent seed 0) on the 500 test_large maps, once, with no tuning after: `bash results/scratch/exp4/val_large_ts.sh test_large` (the script now takes the split; clean stop via `results/scratch/exp4/STOP`). 25 chunks, 89 min, no interruption. CSV: `results/exp4_mpc_learned_d_ts_N200_H8_default_test_large.csv` (same 500 seeds as the A\* and real-sim v3 CSVs, checked). Report: `results/scratch/exp4/headline_test.py`.
+
+| agent (test_large, 500 maps) | both escape | one escapes | both die | time-outs | deaths | steps | ms/decision |
+|---|---|---|---|---|---|---|---|
+| **learned planner, Model D** | **41.2%** | 32.6% | 24.8% | 1.4% | 0.83 | 29.0 | 368 (1 worker) |
+| real-sim planner v3 | 68.4% | 22.8% | 6.0% | 2.8% | 0.36 | 32.0 | 421 (4 workers) |
+| A\* | 47.0% | 40.2% | 12.8% | 0.0% | 0.66 | 20.1 | 0.8 |
+
+Paired (`experiments.compare`, same maps):
+- learned vs A\*: both escape **-5.8 ± 2.8 points, 95% CI [-11.3, -0.3]**; 86 maps won only by the learned planner, 115 only by A\*; one-sided exact sign test p(learned > A\*) = 0.98, p(A\* > learned) = 0.024. Both die +12.0 ± 2.3; return -3.74, CI [-5.89, -1.59]; steps +8.9.
+- learned vs real-sim v3: both escape **-27.2 ± 2.6 points, CI [-32.2, -22.2]**; 33 vs 169 maps; p(real-sim > learned) < 1e-22. Both die +18.8 ± 2.0; return -12.15, CI [-14.05, -10.25]; steps -3.0.
+
+**Reading:** on val_large the learned planner tied A\* (+1.0 ± 3.7); on test_large it is slightly worse (-5.8 ± 2.8, the CI just excludes 0). Learning the model costs most of the real-simulator planner's lead (68.4% -> 41.2%), mainly through deaths (both die 24.8% vs 6.0%). It runs at a similar cost per decision (368 vs 421 ms). Exp 5 (disagreement penalty) targets exactly these model errors.
+
+---
+
+## 2026-11-30 (later): crash-safe run_benchmark; Exp 4 headline config on val_large
+**What changed (nothing committed):**
+- `experiments/run_benchmark.py` runs maps in chunks of 20 and saves each finished chunk to `<out>.parts/` at once. `--resume` plays only the missing chunks (a manifest blocks resuming with different settings); `--stop-file PATH` stops cleanly after the chunk in progress (exit code 3). The merged CSV is written at the end and `.parts/` removed. `tests/test_benchmark_resume.py`: a stop followed by `--resume` gives rows identical to an uninterrupted run (A\* and the MPC planner, timing aside); the stop file works; the CLI writes the merged CSV. The chunked runner reproduces `exp1_astar_default_val.csv` exactly, and two GPU runs of the learned planner give identical rows.
+- `results/scratch/exp4/budget.sh` replaced by `val_large_ts.sh`: only the fixed headline config. It skips a finished run and resumes a partial one; to stop cleanly, create `results/scratch/exp4/STOP`. Report: `results/scratch/exp4/headline_rule.py`.
+- The user dropped the 2 GB free-memory stop rule (it stopped this run three times). Claude Code's own memory guard ended the run's wrapper once at 12/15 chunks; the benchmark process kept running and finished.
+
+**Headline config (fixed by the user):** trajectory-sample ensemble, round-2 Model D, N=200, H=8, event reward + kill rule, lam = 0, 1 worker. CSV: `results/exp4_mpc_learned_d_ts_N200_H8_default_val_large.csv` (300 maps, seeds 4000-4299).
+
+| agent (val_large, 300 maps) | both escape | one escapes | both die | time-outs | deaths | steps | ms/decision |
+|---|---|---|---|---|---|---|---|
+| **learned planner, Model D** | **45.0%** | 26.3% | 26.0% | 2.7% | 0.81 | 28.6 | 383 |
+| real-sim planner v3 | 68.3% | 19.7% | 9.0% | 3.0% | 0.40 | 34.7 | 390 (4 workers) |
+| A\* | 44.0% | 42.0% | 14.0% | 0.0% | 0.70 | 19.5 | 0.4 |
+
+Paired, same maps: learned vs A\* both escape **+1.0 ± 3.7 points, CI [-6.2, +8.2]** (62 vs 59 maps won only by each, p = 0.43); both die +12.0 ± 3.0; steps +9.1. Learned vs real-sim v3 both escape **-23.3 ± 3.3, CI [-29.7, -16.9]** (21 vs 91 maps); both die +17.0 ± 2.7; steps -6.1.
+
+**Reading:** with the learned model the planner ties A\* on both escape. It loses about a third of the real-simulator planner's 24-point lead over A\*, mostly through deaths (both die 26% vs 9%).
+
+**Next:** test_large only when the user says so. Then the per-member accuracy-vs-decision plot, the Model S attempt, the README and interfaces updates.
 
 ---
 

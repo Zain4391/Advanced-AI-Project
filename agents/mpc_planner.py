@@ -4,7 +4,7 @@ One planner serves Exp 3, 4 and 5; only the dynamics backend changes:
 
     Exp 3: TrueSimDynamics          (a clone of the real simulator)
     Exp 4: a learned world model    (same Dynamics protocol, filled in later)
-    Exp 5: the learned ensemble     (also fills RolloutBatch.disagreement; lam > 0)
+    Exp 5: the learned ensemble     (also fills RolloutBatch.disagreement; lam > 0 or beta > 0)
 
 Every step the planner samples N joint-action sequences of horizon H from a
 per-(step, survivor) categorical, rolls each one out with the backend, scores the
@@ -328,6 +328,26 @@ def score_rollouts(batch: RolloutBatch, exit_dist: np.ndarray, gamma: float = 0.
     return score
 
 
+def shrink_scores(scores: np.ndarray, disagreement: np.ndarray, baseline: float, beta: float) -> np.ndarray:
+    """Exp 5 variant B, confidence shrinkage (a WIMLE-inspired adaptation, not their method):
+    c_i = exp(-beta * u_i), score_i' = b + c_i * (score_i - b), where b is the score of the exit-hint
+    baseline sequence under the same model and future. beta = 0 returns the scores unchanged."""
+    if not beta:
+        return scores
+    return baseline + np.exp(-beta * disagreement) * (scores - baseline)
+
+
+def baseline_sequence(s: EnvState, horizon: int, dynamic_hint: bool = False) -> np.ndarray:
+    """[H, 2] the exit-hint baseline: step 0 the root exit-hint move; later steps the hint token
+    (dynamic_hint, tie 0) or the root hint again; inactive survivors WAIT."""
+    seq = np.full((horizon, 2), WAIT, np.int64)
+    for i in (0, 1):
+        if s.active[i]:
+            seq[0, i] = exit_hint(s, i)
+            seq[1:, i] = HINT if dynamic_hint else seq[0, i]
+    return seq
+
+
 # ----------------------------------------------------------------- sampler ---
 def action_mask(s: EnvState, mask_bumps: bool = False) -> np.ndarray:
     """[2, 6] bool: actions worth sampling at the root. Inactive survivors only WAIT;
@@ -453,7 +473,7 @@ class MPCAgent(Agent):
                  lam: float = 0.0, smoothing: float = 0.3, leaf_dist_weight: float = 0.5,
                  dead_dist: str | None = None, reactive_shoot: bool = False, leaf_cost: str | None = None,
                  dynamic_hint: bool = False, mask_bumps: bool = False, seed: int = 0,
-                 dynamics: Dynamics | None = None, preset: str | None = None):
+                 dynamics: Dynamics | None = None, preset: str | None = None, beta: float = 0.0):
         if preset is not None:     # fill in the preset; an explicit, different, non-default value is an error
             if preset not in PLANNER_PRESETS:
                 raise ValueError(f"unknown preset {preset!r}; choose from {sorted(PLANNER_PRESETS)}")
@@ -474,6 +494,7 @@ class MPCAgent(Agent):
         self.elite_frac, self.p_hint, self.gamma = float(elite_frac), float(p_hint), float(gamma)
         self.n_futures, self.leaf, self.lam = int(n_futures), bool(leaf), float(lam)
         self.smoothing = float(smoothing)
+        self.beta = float(beta)        # Exp 5 confidence shrinkage (0 = off, Exp 3/4 behaviour)
         self.leaf_dist_weight = float(leaf_dist_weight)   # spec value 0.5; tuned in Exp 3
         if dead_dist not in (None, "max"):
             raise ValueError(f"dead_dist must be None or 'max', got {dead_dist!r}")
@@ -496,7 +517,7 @@ class MPCAgent(Agent):
     def csv_extra(self) -> dict:
         """Planner settings recorded as extra CSV columns."""
         return {"preset": self.preset or "none", "N": self.n_samples, "H": self.horizon, "iters": self.iters, "lam": self.lam,
-                "p_hint": self.p_hint, "n_futures": self.n_futures, "leaf": int(self.leaf), "leaf_dist_weight": self.leaf_dist_weight,
+                "beta": self.beta, "p_hint": self.p_hint, "n_futures": self.n_futures, "leaf": int(self.leaf), "leaf_dist_weight": self.leaf_dist_weight,
                 "dead_dist": self.dead_dist or "none", "reactive_shoot": int(self.reactive_shoot),
                 "leaf_cost": self.leaf_cost or "bfs", "dynamic_hint": int(self.dynamic_hint),
                 "mask_bumps": int(self.mask_bumps),
@@ -514,13 +535,24 @@ class MPCAgent(Agent):
         uniq = uniq.reshape(-1, *seqs.shape[1:])
         total = np.zeros(len(uniq))
         best_batch = None
+        if self.beta:      # Exp 5 shrinkage: the exit-hint baseline is rolled out with the same future
+            base = baseline_sequence(env.state, seqs.shape[1], self.dynamic_hint)
+            rows = np.concatenate([uniq, base[None].astype(uniq.dtype)])
+        else:
+            rows = uniq
         for fs in future_seeds:
             if self.reactive_shoot:
-                batch = self.dynamics.rollout(env, uniq, np.full(len(uniq), fs), reactive_shoot=True)
+                batch = self.dynamics.rollout(env, rows, np.full(len(rows), fs), reactive_shoot=True)
             else:
-                batch = self.dynamics.rollout(env, uniq, np.full(len(uniq), fs))
-            total += score_rollouts(batch, exit_dist, self.gamma, self.leaf, self.lam, self.leaf_dist_weight,
-                                    self.dead_dist, self.leaf_cost)
+                batch = self.dynamics.rollout(env, rows, np.full(len(rows), fs))
+            if self.beta:
+                raw = score_rollouts(batch, exit_dist, self.gamma, self.leaf, 0.0, self.leaf_dist_weight,
+                                     self.dead_dist, self.leaf_cost)
+                u = batch.disagreement[:-1]
+                total += shrink_scores(raw[:-1], u, float(raw[-1]), self.beta) - self.lam * u
+            else:
+                total += score_rollouts(batch, exit_dist, self.gamma, self.leaf, self.lam, self.leaf_dist_weight,
+                                        self.dead_dist, self.leaf_cost)
             if best_batch is None:
                 best_batch = batch
         return (total / len(future_seeds))[inv.reshape(-1)], best_batch, inv.reshape(-1)
