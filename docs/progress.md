@@ -16,7 +16,7 @@ Newest entry at the top. At the end of every work session (human or Claude), add
 | Plots / tables | P2 | 🟡 `analysis/plots.py curve` (learning curve) |
 | Data collection | P3 | ✅ round 1: 54,220 train + 7,446 model-val transitions (`experiments/collect_data.py`); round 2 waits for the learned planner (Phase D) |
 | World model (CNN + ensemble) | P3 | 🟡 Model D (direct CNN) and Model S (STORM-style latents), K=3 each, trained; Phase C evaluated (`results/exp4_model_eval.csv`); planner backend (Phase D) next |
-| MPC: true dynamics / learned / uncertainty | P3 | ✅ true dynamics (Exp 3), **planner v3** (`preset=v3` = v2 + dynamic exit hint): test_large (500 maps) 68.4% / 22.8% / 6.0% (2.8% truncated) vs A\* 47.0% / 40.2% / 12.8%, paired +21.4 ± 2.9 points, CI [15.8, 27.0], 168 vs 61 maps, p < 0.0001; 32 steps vs 20; 421 ms/decision. Learned (Exp 4) ✅ test_large: **41.2% both escape** vs A\* 47.0% (-5.8 ± 2.8 points, CI [-11.3, -0.3]) and real-sim v3 68.4% (-27.2 ± 2.6); 368 ms/decision. Uncertainty (Exp 5) 🟡 part 1 built (JSD measure, lam penalty, beta shrinkage; danger calibration done, +522 ms/decision for the pass); lam choice and val_large runs next |
+| MPC: true dynamics / learned / uncertainty | P3 | ✅ true dynamics (Exp 3), **planner v3** (`preset=v3` = v2 + dynamic exit hint): test_large (500 maps) 68.4% / 22.8% / 6.0% (2.8% truncated) vs A\* 47.0% / 40.2% / 12.8%, paired +21.4 ± 2.9 points, CI [15.8, 27.0], 168 vs 61 maps, p < 0.0001; 32 steps vs 20; 421 ms/decision. Learned (Exp 4) ✅ test_large: **41.2% both escape** vs A\* 47.0% (-5.8 ± 2.8 points, CI [-11.3, -0.3]) and real-sim v3 68.4% (-27.2 ± 2.6); 368 ms/decision. Uncertainty (Exp 5) 🟡 **lam = 1 adopted on val_large**: 48.0% both escape / 20.0% both die vs lam = 0 45.0% / 26.0% (paired +3.0 ± 2.9, both die -6.0 ± 2.5); lam = 2 not adopted (+2.7). 633 ms/decision. Next: signal check (Step 4), then test_large once |
 | Side-by-side demo viewer | P1 | ⬜ |
 | Report / slides | All | ⬜ |
 
@@ -28,6 +28,44 @@ Newest entry at the top. At the end of every work session (human or Claude), add
 
 ## Known performance notes
 - True simulator: ~3.4k steps/s, so MPC with N=200, H=6 takes about 350 ms per decision on CPU. Optimize later if needed (vectorize zombie moves, or roll out N states as a batch).
+
+---
+
+## 2026-12-02: Exp 5 part 2: lam chosen, two val_large runs, lam = 1 adopted (paused before the signal check)
+**What changed (nothing committed; no change to env rules, rewards or the Exp 4 models):**
+- **Faster disagreement pass:** `LearnedDynamics` now records (state, action, sampled next state, live) per step for each trajectory-sample group. It then runs the JSD pass once over all N rows (`_jsd_pass`), so each member does one forward per step on all rows instead of one per group. Rollouts are untouched. New test: a row's u does not depend on the other rows in the batch (`test_batched_jsd_pass_is_row_independent`). Cost: **+148 ms/decision** (429 -> 577 on 24 val_large roots), down from +522; 615-633 ms/decision measured in the val_large runs.
+- `results/scratch/exp5/run_variant.sh KIND VALUE SPLIT` runs the headline config plus the disagreement pass and `lam=` or `beta=`. It is chunked and resumable (20 maps per chunk); stop it cleanly with `results/scratch/exp5/STOP`. Output: `results/exp5_mpc_learned_d_ts_N200_H8_{lam1,lam2}_val_large.csv` (the Exp 4 files are untouched).
+- `results/scratch/exp5/lam_diag.py` (lam diagnostic) and `results/scratch/exp5/signal_check.py` (Step 4, written, **not run yet**).
+- Tests: `tests/test_uncertainty.py` (15) passed after the batching change. The full suite (171) last passed before it; run the full `pytest` first thing when resuming.
+
+**Step 3a: lam diagnostic** (50 roots sampled from the headline planner's own trajectories on val_large seeds 4000-4009, 200 sequences and one future per root, scored once): u (median-normalised) p5 0.07, p25 0.62, median 1.01, p75 1.39, p95 2.40, max 9.2. Within-root std of u: median 0.51; the gap between the best and second-best score: median 0.55. The chosen first action changes in **16% / 18% / 18% / 22%** of roots at lam 0.5 / 1 / 2 / 4. All values are in the 10-25% band, so the middle one, **lam = 1** (one score point per median disagreement), ran first.
+
+**Step 3b: val_large (300 maps, same seeds as Exp 4; headline config + JSD pass, 1 worker):**
+
+| agent (val_large) | both escape | one escapes | both die | time-outs | deaths | steps | ms/decision |
+|---|---|---|---|---|---|---|---|
+| Exp 4 learned planner (lam = 0, control, not rerun) | 45.0% | 26.3% | 26.0% | 2.7% | 0.81 | 28.6 | 383 |
+| **Exp 5, lam = 1** | **48.0%** | 30.0% | **20.0%** | 2.0% | 0.72 | 28.9 | 633 |
+| Exp 5, lam = 2 | 47.7% | 26.0% | 23.0% | 3.3% | 0.75 | 30.2 | 615 |
+| A\* | 44.0% | 42.0% | 14.0% | 0.0% | 0.70 | 19.5 | 0.4 |
+| real-sim planner v3 | 68.3% | 19.7% | 9.0% | 3.0% | 0.40 | 34.7 | 390 |
+
+Paired (`experiments.compare`, same 300 maps):
+- **lam = 1 vs lam = 0:** both escape **+3.0 ± 2.9, CI [-2.7, 8.7]** (43 vs 34 maps, p = 0.18); both die **-6.0 ± 2.5, CI [-10.9, -1.1]**; deaths -0.09, CI [-0.18, -0.00]; return +2.36, CI [0.15, 4.57]; steps +0.2.
+- lam = 1 vs A\*: both escape +4.0 ± 3.9, CI [-3.6, 11.6] (74 vs 62 maps); both die +6.0, CI [0.4, 11.6]; steps +9.3.
+- lam = 1 vs real-sim v3: both escape -20.3 ± 3.2, CI [-26.7, -14.0] (23 vs 84 maps); both die +11.0.
+- lam = 2 vs lam = 0: both escape +2.7 ± 3.1, CI [-3.3, 8.7]; both die -3.0 ± 2.7, CI [-8.3, 2.3]; time-outs +0.7.
+- lam = 2 vs lam = 1: both escape -0.3 ± 2.3; both die +3.0 ± 2.2.
+
+**Decision (adoption rule fixed beforehand):** the second run was allowed because lam = 1 gained >= 2 points and cut both die by >= 3, and it went higher (lam = 2) because lam = 1 helped. lam = 2 fails the rule (+2.7 < 3). **lam = 1 meets it (+3.0 >= 3 and both die down 6.0) and is the better of the two, so variant A with lam = 1 is the Exp 5 headline.** Caveat for the report: it passes the threshold exactly, and the both-escape CI includes 0. The clear effect is on deaths (both die -6.0, CI excludes 0), which is the gap the penalty targeted. Variant B (shrinkage) was not run.
+
+**Step 0 recap** (2026-12-01 entry): the model under-predicts damage near zombies by 2-7 points on unselected states, and is calibrated elsewhere. The deaths are mostly not blind spots: at the decision before a death the model predicted damage with probability 0.68, and only 3.7% of cases were below 0.2. No calibration fix was applied.
+
+**Resume here (paused by the user before Step 4):**
+1. Run the full `pytest` (it must pass).
+2. Step 4: `.venv/Scripts/python results/scratch/exp5/signal_check.py`, then optionally `... signal_check.py more_zombies`. It writes `results/exp5_signal_validation.csv`: Spearman and AUROC of u against the imagined-vs-real divergence, and u near zombies and before damage. No benchmark runs.
+3. Step 5: test_large **once** with lam = 1: `bash results/scratch/exp5/run_variant.sh lam 1 test_large` (about 2.6 h on 1 worker; stop cleanly with `results/scratch/exp5/STOP`). Then `experiments.compare` vs the Exp 4 learned planner (`exp4_mpc_learned_d_ts_N200_H8_default_test_large.csv`), A\* (`exp3_astar_default_test_large.csv`) and real-sim v3 on the same 500 maps. No tuning after.
+4. Then the README test row, the status board and Exp 6.
 
 ---
 

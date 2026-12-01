@@ -212,3 +212,15 @@ def test_penalty_requires_disagreement_pass(ckpts):
         _agent(ckpts, lam=0.5, compute_disagreement=False)
     extra = _agent(ckpts, beta=0.5).csv_extra
     assert extra["beta"] == 0.5 and extra["wm_dis_measure"] == "jsd"
+
+
+def test_batched_jsd_pass_is_row_independent(ckpts):
+    """The JSD pass runs once over all member groups; a row's u must not depend on the other rows."""
+    from world_model.rollout import LearnedDynamics
+    env, _ = _env()
+    dyn = LearnedDynamics([ckpts["d"][0], ckpts["d"][1], ckpts["d"][2]], device="cpu", members="trajectory-sample")
+    seqs = _seqs(20, 4, seed=7)
+    full = dyn.rollout(env, seqs, np.full(20, 9), reactive_shoot=True)
+    part = dyn.rollout(env, seqs[5:12], np.full(7, 9), reactive_shoot=True)
+    np.testing.assert_allclose(part.disagreement, full.disagreement[5:12], rtol=1e-5, atol=1e-7)
+    np.testing.assert_array_equal(part.rewards, full.rewards[5:12])

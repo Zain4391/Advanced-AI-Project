@@ -12,7 +12,7 @@ This is a course project on **learning to play by imagining**. Can an agent lear
 | 2 | **Q-learning** | Two independent tabular learners sharing a team reward | ✅ done: 9.1% both escape on 500 test maps (mean of 3 training seeds, range 7.4–10.4%; 0% untrained) vs A\* 47.0% |
 | 3 | **True-dynamics MPC** | Random-shooting planner over joint actions using the real simulator | ✅ done: planner v3 68% both escape on 500 test maps vs A\* 47% (+21 ± 3 points, paired) |
 | 4 | **Learned-model MPC** | The same planner, imagining futures with a learned (STORM-inspired) world model | ✅ done: 41.2% both escape on 500 test maps vs A\* 47.0% (−5.8 ± 2.8 points, paired) and the real-simulator planner 68.4% |
-| 5 | **Uncertainty-aware MPC** | Agent 4 plus an ensemble-disagreement penalty (our improvement) | ⬜ |
+| 5 | **Uncertainty-aware MPC** | Agent 4 plus an ensemble-disagreement penalty (our improvement) | 🟡 lam = 1 adopted on val_large: 48.0% both escape vs 45.0% without the penalty (+3.0 ± 2.9 points, paired), both die 20.0% vs 26.0%; test_large pending |
 
 Base paper: *STORM: Efficient Stochastic Transformer based World Models for Reinforcement Learning* (Zhang et al., NeurIPS 2023), simplified to a grid-state CNN world model with MPC. Full spec: [`Requirements.md`](Requirements.md).
 
@@ -173,6 +173,8 @@ The Q-learning row comes from single early runs on 100 maps. The final numbers (
 | Q-learning, mean of 3 training seeds (range) | **test_large (500)** | 9.1% (7.4–10.4) | 37.3% | 53.0% | 0.7% | 33.7 | 0.1 |
 | **Learned-model MPC** (Model D ensemble, N=200, H=8) | val_large (300) | 45.0% | 26.3% | 26.0% | 2.7% | 28.6 | 383 |
 | **Learned-model MPC** (Model D ensemble, N=200, H=8) | **test_large (500)** | **41.2%** | 32.6% | 24.8% | 1.4% | 29.0 | 368 |
+| **Uncertainty-aware MPC** (Exp 5, disagreement penalty lam = 1, adopted) | val_large (300) | 48.0% | 30.0% | 20.0% | 2.0% | 28.9 | 633 |
+| Uncertainty-aware MPC, lam = 2 (not adopted) | val_large (300) | 47.7% | 26.0% | 23.0% | 3.3% | 30.2 | 615 |
 
 **Planner v3** fixes how the rollouts steer: in v2 every simulated step used the exit direction measured once at the current position, which is wrong after the first corner, so v2 bumped into walls on 19% of survivor-steps and timed out on 8% of maps. v3 re-measures the exit direction at each simulated step (a rule on positions, walls and the static exit-distance map, which the learned model can use too). On test_large, run once after freezing v3 on val_large, it beats A\* by **21.4 ± 2.9 points** both escape (95% CI [15.8, 27.0]; 168 maps won only by v3, 61 only by A\*; sign test p < 0.0001) and has half as many maps where both die (6.0% vs 12.8%). It is still slower (32 steps vs 20) and times out on 2.8% of maps. Like v2, it builds in two hand-written rules (A\*'s reactive shot and the exit hint), so this is planning plus domain rules against A\*.
 

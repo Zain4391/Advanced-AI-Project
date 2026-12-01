@@ -172,6 +172,13 @@ def _select(mask: torch.Tensor, a, b):
     return torch.where(m, a, b)
 
 
+def _cat(states: list) -> TState:
+    """Concatenate TStates along the batch dimension."""
+    if len(states) == 1:
+        return states[0]
+    return TState(**{k: torch.cat([getattr(x, k) for x in states]) for k in states[0].__dataclass_fields__})
+
+
 def disagreement_t(margs: list[dict]) -> torch.Tensor:
     """[N] across-member variance of the predicted next-state probabilities (same definition
     as experiments/eval_world_model.disagreement_stats)."""
@@ -257,16 +264,40 @@ class LearnedDynamics:
         sequences, seeds = np.asarray(sequences), np.asarray(seeds)
         n, h = sequences.shape[:2]
         groups = self._member_groups(sequences, seeds)
-        parts = {}
+        parts, traces = {}, []
         for k, rows in groups:
-            parts[k] = (rows, self._rollout_member(k, s_root, cfg, sequences[rows], seeds[rows], reactive_shoot))
+            res = self._rollout_member(k, s_root, cfg, sequences[rows], seeds[rows], reactive_shoot)
+            traces.append((rows, res.pop("trace")))
+            parts[k] = (rows, res)
         out = {f: np.zeros((n, *v.shape[1:]), v.dtype) for f, v in next(iter(parts.values()))[1].items()}
         for rows, res in parts.values():
             for f, v in res.items():
                 out[f][rows] = v
+        if self.compute_disagreement and self.dis_measure == "jsd":
+            out["dis"] = self._jsd_pass(traces, n, h, cfg)
         return RolloutBatch(rewards=out["rewards"], dones=out["dones"], final_pos=out["final_pos"],
                             final_hp=out["final_hp"], final_evacuated=out["final_evac"], final_done=out["final_done"],
                             disagreement=out["dis"], pos=out["pos"])
+
+    def _jsd_pass(self, traces, n: int, h: int, cfg) -> np.ndarray:
+        """The JSD disagreement for all rows at once: per step, the (state, action, sampled next state)
+        of every member group are concatenated and each member runs once on all N rows (instead of
+        once per group). Rows that had already ended contribute 0. Rollouts are not affected."""
+        order = np.concatenate([rows for rows, _ in traces])
+        total = torch.zeros(n, device=self.device)
+        for t in range(h):
+            steps = [tr[t] for _, tr in traces]
+            live = torch.cat([st[3] for st in steps])
+            if not bool(live.any()):
+                continue
+            ts = _cat([st[0] for st in steps])
+            a = torch.cat([st[1] for st in steps])
+            s1 = _cat([st[2] for st in steps])
+            d = step_disagreement(self.models, ts, a, cfg, s1) * (self.dis_gamma ** t / self.dis_scale)
+            total = total + torch.where(live, d, torch.zeros_like(d))
+        out = np.zeros(n)
+        out[order] = total.cpu().numpy().astype(np.float64)
+        return out
 
     def _member_groups(self, sequences: np.ndarray, seeds: np.ndarray) -> list[tuple[int, np.ndarray]]:
         """Which member rolls out which rows. "trajectory-sample": a member per row from a hash of
@@ -296,6 +327,7 @@ class LearnedDynamics:
         pos = torch.zeros(n, h, 2, 2, dtype=torch.long, device=self.device)
         done = torch.zeros(n, dtype=torch.bool, device=self.device)
         dis = torch.zeros(n, device=self.device)
+        trace = []
         for t in range(h):
             a = resolve_hints_t(seq[:, t], ts, walls, exit_dist)
             if reactive_shoot:
@@ -315,8 +347,7 @@ class LearnedDynamics:
                 r, term = event_reward(ts, s1, cfg, a)
                 r = r.float()
             if self.compute_disagreement and self.dis_measure == "jsd":
-                d = step_disagreement(self.models, ts, a, cfg, s1) * (self.dis_gamma ** t / self.dis_scale)
-                dis = dis + torch.where(done, torch.zeros_like(d), d)
+                trace.append((ts, a, s1, ~done))      # the JSD pass runs once over all groups (_jsd_pass)
             elif self.compute_disagreement:
                 d = disagreement_t([m.marginals(ts, a, cfg) for m in self.models])
                 dis = dis + torch.where(done, torch.zeros_like(d), d)
@@ -332,7 +363,7 @@ class LearnedDynamics:
         return {"rewards": cpu(rewards).astype(np.float64), "dones": cpu(dones),
                 "final_pos": cpu(ts.surv_pos).astype(np.int64), "final_hp": cpu(ts.hp).astype(np.int64),
                 "final_evac": cpu(ts.evac), "final_done": cpu(done), "dis": cpu(dis).astype(np.float64),
-                "pos": cpu(pos).astype(np.int64)}
+                "pos": cpu(pos).astype(np.int64), "trace": trace}
 
     @torch.no_grad()
     def predict_next(self, env, action) -> TState:
