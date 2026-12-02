@@ -16,7 +16,7 @@ Newest entry at the top. At the end of every work session (human or Claude), add
 | Plots / tables | P2 | 🟡 `analysis/plots.py curve` (learning curve) |
 | Data collection | P3 | ✅ round 1: 54,220 train + 7,446 model-val transitions (`experiments/collect_data.py`); round 2 waits for the learned planner (Phase D) |
 | World model (CNN + ensemble) | P3 | 🟡 Model D (direct CNN) and Model S (STORM-style latents), K=3 each, trained; Phase C evaluated (`results/exp4_model_eval.csv`); planner backend (Phase D) next |
-| MPC: true dynamics / learned / uncertainty | P3 | ✅ true dynamics (Exp 3), **planner v3** (`preset=v3` = v2 + dynamic exit hint): test_large (500 maps) 68.4% / 22.8% / 6.0% (2.8% truncated) vs A\* 47.0% / 40.2% / 12.8%, paired +21.4 ± 2.9 points, CI [15.8, 27.0], 168 vs 61 maps, p < 0.0001; 32 steps vs 20; 421 ms/decision. Learned (Exp 4) ✅ test_large: **41.2% both escape** vs A\* 47.0% (-5.8 ± 2.8 points, CI [-11.3, -0.3]) and real-sim v3 68.4% (-27.2 ± 2.6); 368 ms/decision. Uncertainty (Exp 5) 🟡 **lam = 1 adopted on val_large**: 48.0% both escape / 20.0% both die vs lam = 0 45.0% / 26.0% (paired +3.0 ± 2.9, both die -6.0 ± 2.5); lam = 2 not adopted (+2.7). 633 ms/decision. Next: signal check (Step 4), then test_large once |
+| MPC: true dynamics / learned / uncertainty | P3 | ✅ true dynamics (Exp 3), **planner v3** (`preset=v3` = v2 + dynamic exit hint): test_large (500 maps) 68.4% / 22.8% / 6.0% (2.8% truncated) vs A\* 47.0% / 40.2% / 12.8%, paired +21.4 ± 2.9 points, CI [15.8, 27.0], 168 vs 61 maps, p < 0.0001; 32 steps vs 20; 421 ms/decision. Learned (Exp 4) ✅ test_large: **41.2% both escape** vs A\* 47.0% (-5.8 ± 2.8 points, CI [-11.3, -0.3]) and real-sim v3 68.4% (-27.2 ± 2.6); 368 ms/decision. Uncertainty (Exp 5) ✅ lam = 1 (adopted on val_large: +3.0 vs lam = 0). test_large: **46.4% both escape**, 20.6% both die; vs Exp 4 **+5.2 ± 2.3 points, CI [0.7, 9.7]**, p = 0.015; vs A\* -0.6 (tie); vs real-sim v3 -22.0; 618 ms/decision. Signal check: AUROC of u for a big model error about 0.7 |
 | Side-by-side demo viewer | P1 | ⬜ |
 | Report / slides | All | ⬜ |
 
@@ -28,6 +28,43 @@ Newest entry at the top. At the end of every work session (human or Claude), add
 
 ## Known performance notes
 - True simulator: ~3.4k steps/s, so MPC with N=200, H=6 takes about 350 ms per decision on CPU. Optimize later if needed (vectorize zombie moves, or roll out N states as a batch).
+
+---
+
+## 2026-12-03 (night): Exp 5 headline on test_large (run once): the penalty beats Exp 4 and ties A\*
+**Run:** the adopted config (Exp 4 headline config + JSD disagreement pass, **lam = 1**, beta = 0, 1 worker, agent seed 0), once, on the same 500 test_large maps: `bash results/scratch/exp5/run_variant.sh lam 1 test_large`. 25 chunks, 152 min, no interruption. CSV: `results/exp5_mpc_learned_d_ts_N200_H8_lam1_test_large.csv`. No tuning after. Variant B (shrinkage) was never run; it stays a built, tested and unevaluated option.
+
+| agent (test_large, 500 maps) | both escape | one escapes | both die | time-outs | deaths | steps | ms/decision |
+|---|---|---|---|---|---|---|---|
+| **Exp 5: learned planner + disagreement penalty (lam = 1)** | **46.4%** | 31.6% | **20.6%** | 1.4% | 0.74 | 29.6 | 618 |
+| Exp 4: learned planner (lam = 0) | 41.2% | 32.6% | 24.8% | 1.4% | 0.83 | 29.0 | 368 |
+| A\* | 47.0% | 40.2% | 12.8% | 0.0% | 0.66 | 20.1 | 0.8 |
+| real-sim planner v3 | 68.4% | 22.8% | 6.0% | 2.8% | 0.36 | 32.0 | 421 |
+
+Paired (`experiments.compare`, same 500 maps):
+- **vs Exp 4 (lam = 0):** both escape **+5.2 ± 2.3 points, 95% CI [0.7, 9.7]**; 79 maps won only by Exp 5, 53 only by Exp 4; one-sided sign test **p = 0.015**. Both die -4.2 ± 2.1, CI [-8.4, -0.0]; deaths -0.09, CI [-0.17, -0.02]; return +2.33, CI [0.52, 4.14]; steps +0.5 (n.s.).
+- **vs A\*:** both escape **-0.6 ± 2.9, CI [-6.2, 5.0]** (101 vs 104 maps, p(Exp 5 > A\*) = 0.61), a tie. Exp 4 was -5.8, CI [-11.3, -0.3]. Both die +7.8, CI [3.4, 12.2]; return -1.41, CI [-3.52, 0.70]; time-outs +1.4; steps +9.5.
+- **vs real-sim v3:** both escape **-22.0 ± 2.6, CI [-27.1, -16.9]** (42 vs 152 maps; p(Exp 5 > real-sim) = 1.0). Both die +14.6, CI [10.8, 18.4]; return -9.82; steps -2.4.
+
+**Reading:** the val_large gain (+3.0, CI including 0) held up on unseen test maps: +5.2 points both escape over the Exp 4 learned planner, with the CI excluding 0. Deaths dropped as intended (both die 24.8% -> 20.6%). The penalty closes about a fifth of the gap to the real-simulator planner (27.2 -> 22.0 points), and turns "slightly worse than A\*" (-5.8) into a tie (-0.6). It still dies far more often than A\* or the real simulator. Step 4 explains part of this: the disagreement flags model error only moderately (AUROC about 0.7), and it is weak exactly in the episodes that end with both dead. The cost is +250 ms/decision (618 vs 368).
+
+**Next:** Exp 6 (generalization on the shifted configs). Optional: variant B as an ablation on val_large; the zombie-move calibration fix from Step 0 (needs an Exp 4 rerun, user decision).
+
+---
+
+## 2026-12-03: Exp 5 Step 4: does u flag model error? (no benchmark runs)
+**What:** `results/scratch/exp5/signal_check.py` -> `results/exp5_signal_validation.csv`. From every state of recorded trajectories, the real executed actions for the next L = min(8, steps left) are rolled out by the ensemble: one member per row, the game's reward rule, the same JSD and scale as the planner, median-normalised u. This is compared with the real continuation. Divergence D = survivors on a wrong final cell + sum of |hp error| + |return error|. "Big error" = |return error| >= 2 or any hp error. The rollouts are batched over roots (18 s instead of about 1 h). The batched loop uses the backend's own pieces (`model.step`, `event_reward`, `step_disagreement`); against a one-at-a-time run on the A\* source it gives AUROC 0.69 vs 0.71 and Spearman 0.35 vs 0.27, with different member and noise draws. 172 tests pass.
+
+| states (default config unless named) | n | Spearman(u, D) | AUROC u -> big error | u near zombie / elsewhere | AUROC u -> near zombie | u damage within 3 / none | AUROC u -> damage within 3 |
+|---|---|---|---|---|---|---|---|
+| A\* trajectories, WM_VAL maps | 1089 | 0.35 | 0.69 | 1.02 / 0.82 | 0.60 | 0.98 / 0.87 | 0.55 |
+| real-sim cheap planner, WM_VAL maps | 1784 | 0.45 | 0.74 | 1.04 / 0.81 | 0.61 | 1.04 / 0.85 | 0.59 |
+| learned planner (round-1 D), WM_VAL maps | 1576 | 0.38 | 0.69 | 1.10 / 0.86 | 0.60 | 1.16 / 0.87 | 0.61 |
+| learned planner, val_large both-die episodes | 2164 | 0.19 | 0.62 | 1.07 / 1.04 | 0.51 | 1.07 / 1.05 | 0.49 |
+| more_zombies: A\* / real-sim planner | 949 / 1623 | 0.38 / 0.36 | 0.75 / 0.72 | 0.94 / 1.13 ; 1.12 / 1.13 | 0.40 / 0.50 | 1.03 / 0.94 ; 1.12 / 1.13 | 0.55 / 0.50 |
+| infection_2p: A\* / real-sim planner | 933 / 1902 | 0.48 / 0.35 | 0.75 / 0.67 | 1.15 / 0.95 ; 1.18 / 0.84 | 0.58 / 0.66 | 1.12 / 0.95 ; 1.06 / 0.89 | 0.59 / 0.57 |
+
+**Reading:** u is a moderate signal of model error. Spearman with the real divergence is 0.35-0.45, and AUROC for a big error is 0.69-0.74 on unselected default-config states. The AUROC holds on the two shifted configs (0.67-0.75), where median u also rises (about 1.0-1.1 vs 0.87-0.92). u is higher near zombies (AUROC about 0.60) and before real damage (0.55-0.61). That fits the val_large result: the penalty mainly cut deaths. It is weak inside the learned planner's own both-die episodes (AUROC 0.62 for big error, about 0.5 for near zombie and damage). A likely reason (not tested): there the errors are ones the ensemble members share, which disagreement cannot flag. This would fit Step 0, where the deaths were predicted at about 0.68 and were not blind spots. Under more_zombies, u is not higher near zombies (AUROC 0.40-0.50): with more zombies, "near" is common and the disagreement is high everywhere.
 
 ---
 
