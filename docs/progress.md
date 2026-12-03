@@ -12,8 +12,8 @@ Newest entry at the top. At the end of every work session (human or Claude), add
 | Pygame play (`scripts/play.py`) | P1 | ✅ basic version |
 | A\* agent | P1 | ✅ `agents/astar_agent.py`; val: 46% success / 40% partial / 14% lost |
 | Eval harness + seeds | P2 | ✅ `harness.py`, `seeds.py`, `run_benchmark.py` (CLI → CSV) |
-| Q-learning (2 independent learners) | P2 | ✅ 3 training seeds. test_large: **9.1% both escape (range 7.4-10.4)**, 37.3% one escapes, 53.0% both die; A\* 47.0%. Pooled vs A\* -37.9 points, CI [-41.7, -34.1]. See the 2026-11-30 Exp 2 entry |
-| Plots / tables | P2 | 🟡 `analysis/plots.py curve` (learning curve) |
+| Q-learning (2 independent learners) | P2 | ✅ 3 training seeds (same settings, verified 2026-12-03). test_large: **9.1 ± 1.5% both escape (range 7.4-10.4)**, 37.3% one escapes, 53.0% both die; A\* 47.0%. Pooled vs A\* -37.9 points, CI [-41.7, -34.1]. See the 2026-11-30 Exp 2 entry |
+| Plots / tables | P2 | ✅ `python -m analysis.plots all`: 8 report figures + the Q-learning curve in `results/figures/`, captions in `results/figures/CAPTIONS.md`; accuracy_vs_decision made after the per-member model evaluation (no relationship between member error and success, r = 0.06) |
 | Data collection | P3 | ✅ round 1: 54,220 train + 7,446 model-val transitions (`experiments/collect_data.py`); round 2 waits for the learned planner (Phase D) |
 | World model (CNN + ensemble) | P3 | 🟡 Model D (direct CNN) and Model S (STORM-style latents), K=3 each, trained; Phase C evaluated (`results/exp4_model_eval.csv`); planner backend (Phase D) next |
 | MPC: true dynamics / learned / uncertainty | P3 | ✅ true dynamics (Exp 3), **planner v3** (`preset=v3` = v2 + dynamic exit hint): test_large (500 maps) 68.4% / 22.8% / 6.0% (2.8% truncated) vs A\* 47.0% / 40.2% / 12.8%, paired +21.4 ± 2.9 points, CI [15.8, 27.0], 168 vs 61 maps, p < 0.0001; 32 steps vs 20; 421 ms/decision. Learned (Exp 4) ✅ test_large: **41.2% both escape** vs A\* 47.0% (-5.8 ± 2.8 points, CI [-11.3, -0.3]) and real-sim v3 68.4% (-27.2 ± 2.6); 368 ms/decision. Uncertainty (Exp 5) ✅ lam = 1 (adopted on val_large: +3.0 vs lam = 0). test_large: **46.4% both escape**, 20.6% both die; vs Exp 4 **+5.2 ± 2.3 points, CI [0.7, 9.7]**, p = 0.015; vs A\* -0.6 (tie); vs real-sim v3 -22.0; 618 ms/decision. Signal check: AUROC of u for a big model error about 0.7 |
@@ -29,6 +29,83 @@ Newest entry at the top. At the end of every work session (human or Claude), add
 
 ## Known performance notes
 - True simulator: ~3.4k steps/s, so MPC with N=200, H=6 takes about 350 ms per decision on CPU. Optimize later if needed (vectorize zombie moves, or roll out N states as a batch).
+
+---
+
+## 2026-12-03 (late): Figure 9, accuracy vs decision
+**What ran (nothing committed):** only the per-member world-model evaluation. No benchmark, no training. Torch ran one job at a time on 1 worker; free memory stayed at 2.9 GB or more.
+- **What was missing:** members 1 and 2 of both rounds on model_val / planner_learned. Member 0 was already saved as rows `d_r1` / `d_r2` of `exp4_model_eval_round2.csv`. `eval_world_model` rolls out `ms[0]` under a fixed seed, so those rows are the member-0 error; they were reused, not rerun.
+- **Ran:** `eval_world_model --models d --members 1 --ckpt-pattern <member file> --label d_r{1,2}_m{1,2} --conditions model_val --policies planner_learned --no-reference --no-disagreement --workers 1 --append --out results/exp4_model_eval_members.csv` (a new file). Round-1 members came from `checkpoints/world_model/d_round1/`, round-2 from `checkpoints/world_model/`. The learned-planner trajectories were already cached, so no planner ran. Four runs, about 4-5 s each.
+- `analysis/plots.py accuracy_vs_decision` was rewritten for the brief:
+  - x = 8-step return MAE on model_val; y = both escape of the planner using only that member, 100 val maps, Wilson 95% CI.
+  - Round 1 is open circles, round 2 filled squares.
+  - The ensemble policy (trajectory sampling) is a horizontal line with a Wilson band per round. No trend line.
+- `tests/test_plots.py` now covers this figure too (5 tests).
+
+**Result:**
+
+| member | model error (8-step return MAE) | both escape (100 val maps) |
+|---|---|---|
+| round 1, m0 / m1 / m2 | 4.33 / 4.17 / 3.97 | 52 / 40 / 55% |
+| round 2, m0 / m1 / m2 | 3.49 / 3.34 / 3.68 | 38 / 53 / 50% |
+| ensemble policy r1 / r2 | – | 39 / 45% |
+
+- **No relationship:** across the 6 members, Pearson r = 0.06 and Spearman 0.03.
+- **Round 2 is more accurate** (3.3-3.7 vs 4.0-4.3) but not better at planning.
+- **The member spread within a round is 15 points,** about the size of a Wilson 95% interval on 100 maps (±10), so single-member differences are at noise level.
+
+**Data check:** the round-1 member-0 planner CSV (`exp4_mpc_learned_d_events_killrule_default_val.csv`) records `wm_checkpoint=checkpoints/world_model/d_m0.pt`. It was written at 22:11 on 2026-11-29, before round 1 was copied to `d_round1/` (22:16) and before the round-2 retrain (22:58), so it is round-1 member 0, as the 2026-11-29 entries say.
+
+**Full pytest: 178 pass.**
+
+---
+
+## 2026-12-03 (late): report figures from saved results
+**What changed (nothing committed; no benchmark, training or world-model evaluation; torch never imported):**
+- `analysis/plots.py` has one subcommand per report figure plus `all`; `curve` and `accuracy` still work.
+  - **Style:** matplotlib Agg; PNG at 200 dpi plus SVG in `results/figures/`. One fixed style everywhere (`STYLE`: Okabe-Ito colour, marker and hatch per agent, in the order Random, A\*, Q-learning, v3, Exp 4, Exp 5).
+  - **Statistics:** paired differences use `experiments.compare.compare`; single-agent rates use Wilson 95% intervals.
+  - **Outcomes:** from the harness columns success / partial / lost / truncated. These partition every episode (checked on the headline CSVs).
+  - **Footnotes:** each one is placed below the lowest axes element, so it cannot overlap.
+  - **Missing inputs:** a missing file raises `MissingData`, and `all` reports the figure as skipped.
+- **Figures made, each opened and checked for overlap:** headline_outcomes, paired_differences, exp5_lambda, generalization, cost_vs_performance, model_error, signal_validation, training_curves. `results/figures/CAPTIONS.md` has one finding-sentence caption per figure, with map counts and source CSVs.
+- **Skipped: accuracy_vs_decision.** The per-member planner CSVs (val, 100 maps, 6 members) are saved, but the per-member model error `results/exp4_model_eval_members.csv` (rows d_r1_m0..m2 and d_r2_m0..m2 on model_val / planner_learned) was never produced. The round-2 shifted rows d_r2_m1/m2 have no matching per-member planner runs.
+- `tests/test_plots.py` (4 tests): every figure on synthetic data in a temp folder; `analysis.plots` does not import torch; a missing file is named; the Wilson interval. **Full pytest: 177 pass.**
+
+**Found while plotting:**
+- **On val_large, lam = 1's both-escape gain is not significant on its own:** +3.0, CI [−2.7, 8.7]. The both-die cut is: −6.0, CI [−10.9, −1.1]. The adoption rule (+3 points or more and both die not higher) was met exactly at its threshold. The figure title now says which CI excludes 0.
+- On test_large, Exp 5 − Exp 4 both die is −4.2 with a CI upper bound at 0.0 (borderline). Both escape (+5.2, CI [0.7, 9.7]) is the significant result.
+- **A\* and v3 test_large ran with 4 workers, Exp 4/5 and Q-learning with 1,** so ms per decision is not measured under the same load (noted in the figure).
+- **The signal-validation CSV has no error-AUROC within the "near zombie" and "before damage" subsets.** It has the AUROC of u for those events. The figure plots what is saved and says so. There are no grid10 rows (only model_val, more_zombies, infection_2p).
+- The model_val Phase C rows for round 2 have member 0 only (no d_r2_m1/m2), so the member markers appear only on the shifted configs.
+
+**Next:** the report and slides. Optional, user decision: the per-member model evaluation (about 1 min, torch) to make accuracy_vs_decision.
+
+---
+
+## 2026-12-03 (late): Q-learning seeds verified (no new runs)
+**Checked; no training, evaluation or code change:**
+- **Artifacts:**
+  - Q-tables: `checkpoints/qlearning/default_seed{0,1,2}.pkl`. Seed 0 was trained 2026-11-24, seeds 1 and 2 on 2026-11-30.
+  - Learning curves: `results/exp2_qlearning_curve_default_seed{0,1,2}.csv`, 79 points each, episodes 0-15,500 of the curriculum counter, stages no_hazards -> zombies -> infection -> full.
+  - Evaluation CSVs: `results/exp2_qlearning_default_{val_large,test_large}_seed{0,1,2}.csv`.
+  - 3-seed curve figure: `results/figures/exp2_learning_curve.{png,svg}` (`python -m analysis.plots curve`: thin line per seed, thick mean, min-max band; legend "n=3 seeds").
+  - Not part of Exp 2: `demo_quick_seed3.pkl`, `checkpoints/qlearning/sweep/` and `results/exp1_qlearning_default_test_seed0.csv` (the early 100-map test run).
+- **Same settings for every seed:** the `meta.args` stored in the three checkpoints are identical except `run_seed` (0/1/2). That is curriculum on, 7000 episodes, alpha 0.2 decaying to 0.02 (decay 0.02), gamma 0.98, eps 1.0 -> 0.05 over 50% of the run, shaping 10, hint prior 0.5, SHOOT mask on, absorbing key on, `compact_t` features, separate tables. Since seed 0 the Q-learning code (`agents/qlearning_agent.py`, `experiments/train_qlearning.py`) has not changed; `env/state_encoding.py` only gained new functions.
+- **Evaluation:** every CSV comes from `run_benchmark` (which calls `harness.evaluate()`). Each has `checkpoint` = its own seed's file, `agent_seed` = k, `condition` = default, and exactly the split's seeds: 300 val_large and 500 test_large, the same seed sets as the A\*, v3, Exp 4 and Exp 5 CSVs (checked).
+
+| split | seed 0 | seed 1 | seed 2 | mean ± std (n = 3) |
+|---|---|---|---|---|
+| val_large both escape | 12.7% | 12.0% | 9.7% | 11.4 ± 1.6% |
+| val_large both die | 49.7% | 52.7% | 50.0% | 50.8 ± 1.6% |
+| val_large return | -13.76 | -14.74 | -14.73 | -14.41 ± 0.56 |
+| test_large both escape | 9.4% | 10.4% | 7.4% | 9.1 ± 1.5% |
+| test_large both die | 51.2% | 51.4% | 56.4% | 53.0 ± 2.9% |
+| test_large return | -14.80 | -14.61 | -16.77 | -15.39 ± 1.20 |
+
+(std across the 3 seeds, ddof = 1.)
+
+**Missing:** nothing. The docs already described the 3 seeds (the 2026-11-30 Exp 2 entry, the status board and the README) as mean and range; the ± std is added here and in the README. Full pytest: 173 pass.
 
 ---
 

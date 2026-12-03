@@ -30,6 +30,248 @@ python scripts/play.py              # play it yourself
 
 > Name the virtual environment `.venv`, **not** `env`. `env/` is the game package.
 
+## How to run the project (step by step)
+
+Run everything from the repository root with the virtual environment active. The steps are in the order you would use them to show the project: set up, watch each agent play, measure each agent, show the saved final results, test generalization. Steps 6 and 7 are optional.
+
+### Step 0: install and check (once)
+
+```bash
+python -m venv .venv
+.venv/Scripts/activate              # PowerShell: .venv\Scripts\Activate.ps1   (Linux/macOS: source .venv/bin/activate)
+pip install -e ".[dev,model]"       # numpy, gymnasium, pygame, matplotlib, pytest, torch
+pytest -q                           # expect: 173 passed (1-2 minutes)
+python -m experiments.harness       # smoke test: random agent on 50 val seeds, prints success and return
+```
+
+- Python 3.10 or newer. Name the environment `.venv`, never `env` (that is the game package).
+- `torch` is only needed for the learned-model agents (Exp 4 and 5). For a GPU, install the CUDA build of torch from pytorch.org first, then run the `pip install` line. Check it with `python -c "import torch; print(torch.cuda.is_available())"`. Without a GPU the learned agents still run on the CPU, only slower.
+- Random, A\*, Q-learning and the true-simulator MPC need no GPU and no torch.
+
+### Step 1: get the trained models (they are not in git)
+
+`checkpoints/` and `data/` are git-ignored, so a fresh clone does not contain them. Copy the team's `checkpoints/` folder into the repository root (the team shares it outside git), or retrain (Step 6). Files used below:
+
+| File | Used by |
+|---|---|
+| `checkpoints/qlearning/default_seed0.pkl` (also `_seed1`, `_seed2`) | Q-learning (Exp 2) |
+| `checkpoints/world_model/d_m0.pt`, `d_m1.pt`, `d_m2.pt` | Learned-model MPC and uncertainty-aware MPC (Exp 4, 5, 6) |
+
+### Step 2: watch each agent play (live window)
+
+Every agent plays both survivors on the same map (seed 2000, the first test map), so you can compare them directly. The planners think for about 0.4–0.6 s per decision, so use `--speed 2` for them.
+
+| Agent | Command | What to point out |
+|---|---|---|
+| Random | `python scripts/watch.py --agent random --seed 2000` | The floor: both survivors die almost every game |
+| A\* (Exp 1) | `python scripts/watch.py --agent astar --seed 2000` | Each survivor follows its own shortest route (drawn on the map) and shoots zombies in line |
+| Q-learning, untrained | `python scripts/watch.py --agent qlearning --seed 2000` | The "before" |
+| Q-learning, trained (Exp 2) | `python scripts/watch.py --agent qlearning --checkpoint checkpoints/qlearning/default_seed0.pkl --seed 2000` | The "after": better than untrained, far below A\* |
+| True-simulator MPC (Exp 3) | `python scripts/watch.py --agent mpc --agent-kwargs "preset=v3" --seed 2000 --speed 2` | Imagines 200 action sequences, 8 steps ahead, in a copy of the real game |
+| Learned-model MPC (Exp 4) | `python scripts/watch.py --agent mpc_learned --agent-kwargs "model=d,members=trajectory-sample,reward=events,n_samples=200,horizon=8,compute_disagreement=false" --seed 2000 --speed 2` | The same planner, imagining with the learned CNN world model instead of the simulator |
+| Uncertainty-aware MPC (Exp 5) | `python scripts/watch.py --agent mpc_learned --agent-kwargs "model=d,members=trajectory-sample,reward=events,n_samples=200,horizon=8,compute_disagreement=true,lam=1" --seed 2000 --speed 2` | Adds the ensemble-disagreement penalty: plans the models disagree about are scored lower |
+
+Write each command on one line. Add `--auto` to move on to the next map after each game, and `--seed <n>` to pick another map. `--config <name>` changes the rules; `watch.py` accepts `default`, `no_coord`, `infection_2p`, `more_zombies`, `faster_zombies`, `fewer_supplies` and `dense_walls`. The keys (pause, step, speed, routes, next map) are in the table under [Watch an agent play](#watch-an-agent-play).
+
+All the watch commands in one block, ready to copy (each is one line; `--speed 2` slows the planners to a watchable pace):
+
+```bash
+# baselines
+python scripts/watch.py --agent random --seed 2000
+python scripts/watch.py --agent astar --seed 2000
+python scripts/watch.py --agent qlearning --seed 2000                                                          # untrained
+python scripts/watch.py --agent qlearning --checkpoint checkpoints/qlearning/default_seed0.pkl --seed 2000     # trained
+
+# true-simulator MPC (Exp 3): v1 = plain sampling, v2 = + reactive shots, v3 = final planner
+python scripts/watch.py --agent mpc --agent-kwargs "preset=v1" --seed 2000 --speed 2
+python scripts/watch.py --agent mpc --agent-kwargs "preset=v2" --seed 2000 --speed 2
+python scripts/watch.py --agent mpc --agent-kwargs "preset=v3" --seed 2000 --speed 2
+
+# learned world model (needs torch, GPU recommended)
+# Exp 4: ensemble of 3 world models, one random member per imagined rollout
+python scripts/watch.py --agent mpc_learned --agent-kwargs "model=d,members=trajectory-sample,reward=events,n_samples=200,horizon=8,compute_disagreement=false" --seed 2000 --speed 2
+# Exp 4 with a single world model (member 0): faster, about 140 ms per decision
+python scripts/watch.py --agent mpc_learned --agent-kwargs "model=d,members=0,reward=events,n_samples=200,horizon=8,compute_disagreement=false" --seed 2000 --speed 4
+# Exp 5: the same, plus the ensemble-disagreement penalty
+python scripts/watch.py --agent mpc_learned --agent-kwargs "model=d,members=trajectory-sample,reward=events,n_samples=200,horizon=8,compute_disagreement=true,lam=1" --seed 2000 --speed 2
+# Model S, the STORM-style latent model (reported ablation, not part of the final results)
+python scripts/watch.py --agent mpc_learned --agent-kwargs "model=s,members=0,reward=events,n_samples=200,horizon=8,compute_disagreement=false" --seed 2000 --speed 2
+
+# the same agents under changed rules (shifted maps start at seed 3000)
+python scripts/watch.py --agent astar --config infection_2p --seed 3000
+python scripts/watch.py --agent mpc --agent-kwargs "preset=v3" --config more_zombies --seed 3000 --speed 2
+python scripts/watch.py --agent astar --seed 2000 --auto                                                       # keep going through maps
+
+# play it yourself
+python scripts/play.py --seed 0
+python scripts/play.py --seed 0 --size 10                                                                      # a 10x10 map
+```
+
+`watch.py` shows an agent acting in the real game, including the learned-model agents. There is no viewer that draws the world model's *imagined* rollouts next to the real ones; the model's accuracy is measured by `experiments.eval_world_model` (see the command reference below).
+
+### Step 3: measure each agent (headless)
+
+`run_benchmark` plays one full game per map, prints a summary and writes one CSV row per game. In the summary, **`success` is the share of games in which both survivors escaped** ("both escape" everywhere else in this README). The commands below write to `results/scratch/demo/`, which git ignores and which cannot overwrite the final result files.
+
+```bash
+# cheap agents: the whole 100-map test split, a few seconds each
+python -m experiments.run_benchmark --agent random    --split test --out results/scratch/demo/random.csv
+python -m experiments.run_benchmark --agent astar     --split test --out results/scratch/demo/astar.csv
+python -m experiments.run_benchmark --agent qlearning --split test --out results/scratch/demo/q_untrained.csv
+python -m experiments.run_benchmark --agent qlearning --checkpoint checkpoints/qlearning/default_seed0.pkl --split test --out results/scratch/demo/q_trained.csv
+
+# planners: the first 10 test maps only (a live check that they run, not a measurement)
+python -m experiments.run_benchmark --agent mpc --agent-kwargs "preset=v3" --split test --episodes 10 --workers 4 --out results/scratch/demo/v3.csv
+python -m experiments.run_benchmark --agent mpc_learned --agent-kwargs "model=d,members=trajectory-sample,reward=events,n_samples=200,horizon=8,compute_disagreement=false" --split test --episodes 10 --out results/scratch/demo/exp4.csv
+python -m experiments.run_benchmark --agent mpc_learned --agent-kwargs "model=d,members=trajectory-sample,reward=events,n_samples=200,horizon=8,compute_disagreement=true,lam=1" --split test --episodes 10 --out results/scratch/demo/exp5.csv
+```
+
+Expected on the 100-map test split: random 0%, A\* about 50%, trained Q-learning about 10%. Rough times for the planners from their measured cost per decision (about 0.4 s for v3 and Exp 4, 0.6 s for Exp 5, 30–35 steps per game): v3 about 1–2 minutes with 4 workers, Exp 4 about 2–3 minutes, Exp 5 about 3–4 minutes on a GPU. **Ten maps is far too few to compare agents** (the result moves by 15 points or more between map sets). Use these runs to show that each agent works, and use Step 4 for the real comparison.
+
+**Reproduce the final numbers (long).** The reported results use the 500-map `test_large` split, run once per frozen agent. Torch jobs run one at a time with `--workers 1` (GPU and memory limits). A run is saved in 20-map chunks in `<out>.parts/`: create the `--stop-file` to stop cleanly after the current chunk (`touch results/scratch/STOP`, PowerShell: `New-Item results/scratch/STOP`), delete it, and rerun the same command with `--resume` to continue.
+
+```bash
+python -m experiments.run_benchmark --agent astar --split test_large --out results/scratch/repro/astar.csv
+python -m experiments.run_benchmark --agent qlearning --checkpoint checkpoints/qlearning/default_seed0.pkl --split test_large --out results/scratch/repro/q_seed0.csv
+python -m experiments.run_benchmark --agent mpc --agent-kwargs "preset=v3" --split test_large --workers 4 --stop-file results/scratch/STOP --out results/scratch/repro/v3.csv
+python -m experiments.run_benchmark --agent mpc_learned --agent-kwargs "model=d,members=trajectory-sample,reward=events,n_samples=200,horizon=8,compute_disagreement=false" --split test_large --workers 1 --stop-file results/scratch/STOP --out results/scratch/repro/exp4.csv
+python -m experiments.run_benchmark --agent mpc_learned --agent-kwargs "model=d,members=trajectory-sample,reward=events,n_samples=200,horizon=8,compute_disagreement=true,lam=1" --split test_large --workers 1 --stop-file results/scratch/STOP --out results/scratch/repro/exp5.csv
+```
+
+| Agent | Both escape on `test_large` (500 maps) | Time (estimate from ms per decision) |
+|---|---|---|
+| A\* | 47.0% | under a minute |
+| Q-learning (mean of 3 seeds) | 9.1% | under a minute per seed |
+| True-simulator MPC, planner v3 | 68.4% | about 30–40 minutes with 4 workers |
+| Learned-model MPC (Exp 4) | 41.2% | about 1.5 hours |
+| Uncertainty-aware MPC (Exp 5) | 46.4% | about 2.5 hours |
+
+### Step 4: compare the agents on the saved results (instant, nothing is rerun)
+
+The final CSVs are in `results/`. `experiments.compare` pairs two result files map by map and prints the difference with a 95% confidence interval and a sign test, which is how every comparison in this README was computed.
+
+```bash
+python -m experiments.compare results/exp3_mpc_v3_default_test_large.csv results/exp3_astar_default_test_large.csv --names v3 astar
+python -m experiments.compare results/exp4_mpc_learned_d_ts_N200_H8_default_test_large.csv results/exp3_astar_default_test_large.csv --names exp4 astar
+python -m experiments.compare results/exp5_mpc_learned_d_ts_N200_H8_lam1_test_large.csv results/exp4_mpc_learned_d_ts_N200_H8_default_test_large.csv --names exp5 exp4
+python -m experiments.compare results/exp5_mpc_learned_d_ts_N200_H8_lam1_test_large.csv results/exp3_astar_default_test_large.csv --names exp5 astar
+python -m experiments.compare results/exp2_qlearning_default_test_large_seed0.csv results/exp3_astar_default_test_large.csv --names qlearning astar
+```
+
+For example, the third command prints Exp 5 against Exp 4: both escape 46.4% vs 41.2%, +5.2 points with a 95% interval of [0.7, 9.7]. All Exp 6 tables are in `results/exp6_summary.csv` (every agent and config) and `results/exp6_paired.csv` (paired comparisons).
+
+### Step 5: generalization (Exp 6)
+
+The agents were built on 8x8 maps with the default rules. Exp 6 runs them unchanged (no tuning, no retraining) on 100 `shifted` maps under changed rules. The configs are `infection_2p` (infection spreads twice as fast), `grid10` (10x10 map, 3 zombies, 100 steps) and `grid10_scaled` (10x10 map, 5 zombies, 130 steps). The command is the same for every agent, with only `--agent` and `--agent-kwargs` changing as in Step 3:
+
+```bash
+python -m experiments.run_benchmark --agent astar --split shifted --config infection_2p --exp exp6 --out results/scratch/demo/astar_infection_2p.csv
+python -m experiments.run_benchmark --agent mpc_learned --agent-kwargs "model=d,members=trajectory-sample,reward=events,n_samples=200,horizon=8,compute_disagreement=true,lam=1" --split shifted --config grid10 --exp exp6 --episodes 10 --out results/scratch/demo/exp5_grid10.csv
+```
+
+Add `--episodes 10` for a quick check, or leave it out for the full 100 maps. Measured on `grid10` with 100 maps, Exp 4 took about 26 minutes and Exp 5 about 46 minutes. To watch an agent under a changed rule, use `watch.py --config infection_2p --seed 3000` (`watch.py` does not offer the 10x10 configs). The model-level generalization results (does the world model still predict correctly on shifted maps) are in `results/exp4_model_eval_round2_shifted.csv`.
+
+### Step 6: retrain from scratch (optional)
+
+**Q-learning** (6–10 minutes per seed on a CPU; the three seeds can run in parallel):
+
+```bash
+python -m experiments.train_qlearning --curriculum --episodes 7000 --run-seed 0    # then --run-seed 1 and --run-seed 2
+```
+
+**World model** (Model D, an ensemble of 3 trained on the same data with different seeds; about 3–4 minutes per member on a GPU):
+
+```bash
+python -m world_model.train --model d --member 0 --data data/wm_train_default_8x8.npz data/wm_train_round2_default_8x8.npz --val data/wm_val_default_8x8.npz    # then --member 1 and --member 2
+```
+
+This **overwrites** `checkpoints/world_model/d_m<k>.pt`, the files every learned-model result uses, so back them up first. The `.npz` files in `data/` are git-ignored. Recollecting them is a longer job (`python -m experiments.collect_data --help`; the data mixes and the two collection rounds are described in `docs/progress.md`, Exp 4). The planners load `d_m0.pt`, `d_m1.pt` and `d_m2.pt` automatically.
+
+### Step 7: plots
+
+```bash
+python -m analysis.plots curve          # Q-learning learning curve, mean and spread over 3 seeds -> results/figures/exp2_learning_curve.png (+ .svg)
+python -m analysis.plots all            # every report figure below, from saved results only (no torch, nothing rerun)
+python -m analysis.plots generalization # or one figure by name
+```
+
+**Figures** (`results/figures/<name>.png` at 200 dpi, plus `.svg`; captions, map counts and source CSVs in [`results/figures/CAPTIONS.md`](results/figures/CAPTIONS.md)). Each agent has the same colour and marker in every figure.
+
+| File | What it shows |
+|---|---|
+| `headline_outcomes` | Outcome shares (both escape / one escapes / both die / out of time) of every agent on the 500 test maps |
+| `paired_differences` | Paired differences in both escape and both die with 95% CIs (v3, Exp 4 and Exp 5 vs A\*, Exp 5 vs Exp 4 and vs v3) |
+| `exp5_lambda` | Choosing the disagreement penalty on val_large: lam = 0 / 1 / 2, rates and paired differences; lam = 1 adopted |
+| `generalization` | Both escape and both die on default, infection x2, 10x10 and 10x10 scaled (unpaired across groups) |
+| `cost_vs_performance` | ms per decision (log scale) against both escape on test_large |
+| `model_error` | Round-2 world-model error vs the irreducible floor by config: return, reward, disagreement, positions vs zombies |
+| `signal_validation` | How well the ensemble disagreement flags model error (AUROC, Spearman) and danger events |
+| `training_curves` | Validation loss per epoch of the 3 Model D members (and the dropped Model S) |
+| `accuracy_vs_decision` | Model error of each single ensemble member against the both-escape rate of the planner using only that member (6 members, 100 val maps): no relationship, spread at noise level |
+| `exp2_learning_curve` | Q-learning learning curve over 3 training seeds |
+
+
+### Command reference (everything else, in one place)
+
+```bash
+# --- tests ---
+pytest -q                                              # all 173 tests
+pytest tests/test_mpc.py tests/test_world_model.py -q  # just the planner and world-model tests
+
+# --- headless benchmarks (one CSV row per game; add --episodes N for a quick check) ---
+python -m experiments.run_benchmark --agent astar --split test --exp exp1
+python -m experiments.run_benchmark --agent astar --split test --config no_coord                       # coordination ablation
+python -m experiments.run_benchmark --agent mpc --agent-kwargs "preset=v1" --split val --workers 4     # planner v1 (also preset=v2, preset=v3)
+python -m experiments.run_benchmark --agent qlearning --checkpoint checkpoints/qlearning/default_seed1.pkl --split test_large --agent-seed 1 --exp exp2
+# --split: train, val, test, shifted, val_large, test_large
+# --config: default, no_coord, unseen_maps, infection_2p, more_zombies, faster_zombies, fewer_supplies,
+#           dense_walls, grid10, grid10_scaled, grid12
+
+# --- diagnostics ---
+python -m experiments.time_mpc --n 200 --h 8                                                       # ms per decision of the true-simulator planner
+python -m experiments.time_mpc --agent mpc_learned --n 200 --h 8 --kwargs "model=d,members=trajectory-sample"   # same for the learned model
+python -m experiments.diagnose_failures --agent mpc --agent-kwargs "preset=v3" --split val --workers 4  # why games fail: deaths by cause, time-outs
+
+# --- the world model (Exp 4): data, training, accuracy ---
+python -m experiments.collect_data --split wm_train --transitions 60000 --workers 6      # round 1 training data (A*, planner, random mix)
+python -m experiments.collect_data --split wm_val --transitions 8000 --workers 6         # model-validation data
+python -m experiments.collect_data --split wm_train --mix "mpc_learned=1" --workers 1 --out data/wm_train_round2_default_8x8.npz   # round 2: states the learned planner visits (needs round-1 checkpoints)
+python -m world_model.train --model d --member 0 --data data/wm_train_default_8x8.npz data/wm_train_round2_default_8x8.npz --val data/wm_val_default_8x8.npz   # then --member 1, --member 2
+python -m world_model.train --model s --member 0                                         # Model S, the ablation
+python -m experiments.eval_world_model --models d --conditions model_val infection_2p grid10 grid10_scaled --maps 50 --workers 1 --out results/scratch/demo/model_eval.csv
+# model-error tables: position match, reward error, return error over 1-8 imagined steps, ensemble disagreement,
+# each next to the "floor" that the true simulator itself would have with a different random future
+
+# --- statistics and figures ---
+python -m experiments.compare results/exp5_mpc_learned_d_ts_N200_H8_lam1_test_large.csv results/exp3_astar_default_test_large.csv --names exp5 astar
+python -m analysis.plots curve                                                           # Q-learning learning curve
+```
+
+The collection and training lines for the world model take hours in total (see `docs/progress.md`, Exp 4, for the exact data mixes used) and `world_model.train` overwrites the checkpoints in `checkpoints/world_model/`, so back them up first. Run torch jobs one at a time. `eval_world_model` defaults to 6 workers; use `--workers 1` on a laptop.
+
+### A 10-minute demo for the instructor
+
+| Minute | Do | Say |
+|---|---|---|
+| 0–1 | `pytest -q` (or show that it passed) | Rules, determinism and every agent are tested |
+| 1–3 | Watch random, then A\*, on seed 2000 | The game, and the baseline to beat |
+| 3–4 | Watch Q-learning untrained, then trained | Q-learning learns, but stays far below A\* (9% vs 47% both escape) |
+| 4–6 | Watch the true-simulator MPC on seed 2000 | With the real game as its model, imagining ahead beats A\* (68% vs 47%) |
+| 6–8 | Watch learned-model MPC (Exp 4), then Exp 5 | The same planner with a learned model: 41%, then 46% with the disagreement penalty, a tie with A\* |
+| 8–9 | `python -m experiments.compare ...` (Step 4) | Every claim is a paired comparison with a confidence interval |
+| 9–10 | Watch A\* or Exp 5 with `--config infection_2p --seed 3000` | Generalization: all agents drop when the rules change, and the ranking stays the same |
+
+### Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `No module named env` or `agents` | Run from the repository root and install with `pip install -e ".[dev,model]"`. Make sure no folder named `env/` exists inside the virtual environment path |
+| `No module named torch` | `pip install -e ".[model]"` (only the learned-model agents need it) |
+| `FileNotFoundError: ... d_m0.pt` or a Q-table file | The checkpoints are not in git; see Step 1 |
+| Q-learning plays badly or fails to load | Checkpoints trained before 2026-11-24 are stale; use `default_seed0.pkl` and its siblings, or retrain with `--curriculum` |
+| Learned-model run is very slow or runs out of memory | Run one torch job at a time with `--workers 1`; close other programs; a GPU makes a large difference |
+| A demo run overwrote a final result | Use `--out results/scratch/...`; the default output name is `results/<exp>_<agent>_<config>_<split>.csv` |
+
 ## Play it yourself (2 players, one keyboard)
 
 ```bash
@@ -169,8 +411,8 @@ The Q-learning row comes from single early runs on 100 maps. The final numbers (
 | MPC **planner v3** (v2 + dynamic_hint) | val_large (300) | 68.3% | 19.7% | 9.0% | 3.0% | 34.7 | 390 |
 | A\* | **test_large (500)** | 47.0% | 40.2% | 12.8% | 0% | 20.1 | 0.8 |
 | MPC **planner v3** | **test_large (500)** | **68.4%** | 22.8% | **6.0%** | 2.8% | 32.0 | 421 |
-| Q-learning, mean of 3 training seeds (range) | val_large (300) | 11.4% (9.7–12.7) | 36.8% | 50.8% | 1.0% | 34.5 | 0.1 |
-| Q-learning, mean of 3 training seeds (range) | **test_large (500)** | 9.1% (7.4–10.4) | 37.3% | 53.0% | 0.7% | 33.7 | 0.1 |
+| Q-learning, mean ± std of 3 training seeds (range) | val_large (300) | 11.4% ± 1.6 (9.7–12.7) | 36.8% | 50.8% ± 1.6 | 1.0% | 34.5 | 0.1 |
+| Q-learning, mean ± std of 3 training seeds (range) | **test_large (500)** | 9.1% ± 1.5 (7.4–10.4) | 37.3% | 53.0% ± 2.9 | 0.7% | 33.7 | 0.1 |
 | **Learned-model MPC** (Model D ensemble, N=200, H=8) | val_large (300) | 45.0% | 26.3% | 26.0% | 2.7% | 28.6 | 383 |
 | **Learned-model MPC** (Model D ensemble, N=200, H=8) | **test_large (500)** | **41.2%** | 32.6% | 24.8% | 1.4% | 29.0 | 368 |
 | **Uncertainty-aware MPC** (Exp 5, disagreement penalty lam = 1, adopted) | val_large (300) | 48.0% | 30.0% | 20.0% | 2.0% | 28.9 | 633 |
@@ -239,26 +481,38 @@ Without `preset` the planner is v1, so the old CSVs reproduce. v2 borrows A\*'s 
 ## Project layout
 
 ```
-env/            the game, pure NumPy (no pygame)
-  config.py       EnvConfig, action/channel constants, shifted + ablation configs
-  outbreak_env.py OutbreakEnv: Gymnasium API, step rules, get_state/set_state/clone
-  map_gen.py      seeded map generation + BFS reachability
-  state_encoding.py  full grid tensor, Q-learning features, world-model input
-  sprites.py      pixel-art sprite data
-  render_pygame.py   Renderer: sprites, animation, effects, HUD (drawing only)
-agents/         base (Agent API), random_agent, astar_agent, qlearning_agent, [mpc_planner]
-world_model/    [dataset, model, train, eval_prediction, rollout]
-experiments/    seeds, harness (evaluation + CSV), run_benchmark, train_qlearning, [generalization, accuracy_vs_decision]
-analysis/       plots (learning curves), [tables]
-scripts/        play, watch, make_assets, [collect_data, demo_side_by_side]
-assets/         PNG sprites (reskinnable)
-tests/          rule, determinism, A*, Q-learning and render tests
-results/        experiment CSVs and figures
-checkpoints/    trained agents (Q-tables; later world-model weights)
-docs/           interfaces.md (frozen contracts), progress.md (status + handoff log), images/
-report/         report and slides
+env/              the game, pure NumPy (no pygame)
+  config.py         EnvConfig, action/channel constants, shifted + ablation configs
+  outbreak_env.py   OutbreakEnv: Gymnasium API, step rules, get_state/set_state/clone
+  state.py          EnvState: the complete, copyable simulator state
+  rewards.py        the team reward and termination rule (shared by the simulator and the learned planner)
+  map_gen.py        seeded map generation + BFS reachability
+  state_encoding.py full grid tensor, Q-learning features, world-model input
+  sprites.py        pixel-art sprite data
+  render_pygame.py  Renderer: sprites, animation, effects, HUD (drawing only)
+agents/           every agent returns a joint action (a1, a2)
+  base.py           Agent API
+  random_agent.py, astar_agent.py, qlearning_agent.py     Exp 1 and 2
+  mpc_planner.py    the one MPC planner, with the real simulator as its model (Exp 3, planner v1-v3)
+  mpc_learned.py    the same planner with the learned world model as its model, with the optional disagreement penalty (Exp 4 and 5)
+world_model/      learned world model (needs torch)
+  dataset.py, tensors.py   transition datasets and batched torch state
+  models.py         Model D (direct CNN, the one we use) and Model S (STORM-style latent, a reported ablation)
+  train.py          trains one ensemble member
+  rollout.py        LearnedDynamics: imagined rollouts for the planner
+  uncertainty.py    ensemble disagreement (generalized Jensen-Shannon divergence) for Exp 5
+experiments/      seeds (all splits), harness (evaluation + CSV), run_benchmark, compare (paired statistics),
+                  train_qlearning, collect_data, eval_world_model, time_mpc, diagnose_failures
+analysis/         plots (the Q-learning learning curve)
+scripts/          play, watch, make_assets
+assets/           PNG sprites (reskinnable)
+tests/            rules, determinism, seeds, A*, Q-learning, MPC, world model, uncertainty, resumable benchmarks, compare, render
+results/          experiment CSVs and figures (results/scratch/ is git-ignored: logs and run scripts)
+checkpoints/      trained agents: Q-tables (qlearning/) and world-model weights (world_model/); git-ignored
+data/             world-model transition datasets (.npz); git-ignored
+docs/             interfaces.md (frozen contracts), progress.md (status + handoff log), images/
+report/           report and slides
 ```
-`[...]` = planned.
 
 ## For contributors
 
