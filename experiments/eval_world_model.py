@@ -57,6 +57,8 @@ CONDITIONS = {
     "dense_walls": ("dense_walls", {}, SHIFTED),
     "grid10": ("default", {"grid_size": 10}, SHIFTED),
     "grid12": ("default", {"grid_size": 12}, SHIFTED),
+    # Exp 6 scaled 10x10 (same as run_benchmark.CONFIGS["grid10_scaled"])
+    "grid10_scaled": ("default", {"grid_size": 10, "n_zombies": 5, "max_steps": 130}, SHIFTED),
 }
 POLICIES = ("astar", "planner")
 #: also available: "planner_learned" (planner v3 on the round-1 Model D; the states the learned planner visits)

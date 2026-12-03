@@ -92,6 +92,8 @@ It still contains no partner *action* or plan, so the learners stay independent.
 
 Map generation: the exit is in a random corner and the survivors start in the opposite corner, next to each other. A BFS check guarantees both can reach the exit through walls at step 0. Zombies and the initial infection start at least 3 tiles from the survivors, and the initial infection starts at least 3 tiles from the exit.
 
+**Grid size (Exp 6, 2026-12-03):** `grid_size` is an `EnvConfig` field, not a frozen constant; all channels, scalars and actions are unchanged at any size. `run_benchmark` configs `grid10` (`grid_size=10`, everything else default) and `grid10_scaled` (`grid_size=10, n_zombies=5, max_steps=130`). Rule for `grid10_scaled`, fixed before any result: zombie density per cell stays constant (3 x 100/64 = 4.7 -> 5, within the 6 zombie slots) and `max_steps` scales with the corner-to-corner route (100 x 18/14 = 129 -> 130). The models and planners run unchanged and are trained or tuned on 8x8 only.
+
 ## 5. Agent API (`agents/base.py`)
 
 ```python

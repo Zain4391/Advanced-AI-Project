@@ -34,7 +34,10 @@ from experiments.seeds import SPLITS
 
 CONFIGS = {"default": DEFAULT_CONFIG, "no_coord": NO_COORD_CONFIG, **SHIFTED_CONFIGS,
            # zero-shot bigger maps (Exp 6; added 2026-11-29)
-           "grid10": DEFAULT_CONFIG.with_(grid_size=10), "grid12": DEFAULT_CONFIG.with_(grid_size=12)}
+           "grid10": DEFAULT_CONFIG.with_(grid_size=10), "grid12": DEFAULT_CONFIG.with_(grid_size=12),
+           # Exp 6 scaled 10x10 (rule fixed 2026-12-03, before any result): zombie density per cell
+           # (3 x 100/64 = 4.7 -> 5) and max_steps with the corner-to-corner route (100 x 18/14 = 129 -> 130)
+           "grid10_scaled": DEFAULT_CONFIG.with_(grid_size=10, n_zombies=5, max_steps=130)}
 
 
 def parse_kwargs(text: str | None) -> dict:

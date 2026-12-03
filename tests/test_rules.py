@@ -374,3 +374,30 @@ def test_step_outcome_is_batched():
     assert term.tolist() == [True, True, True] and won.tolist() == [True, False, False]
     assert partial.tolist() == [False, True, False] and lost.tolist() == [False, False, True]
     np.testing.assert_allclose(r, [-0.1 - 1 + 20, -0.1 + 2 + 10, -0.1 - 2 - 20])
+
+
+def test_grid10_maps_generate_and_step():
+    """Exp 6: 10x10 maps (unscaled and grid10_scaled) generate with the usual guarantees and step
+    with the usual shapes; the frozen channel / scalar layout is unchanged."""
+    from env.config import DEFAULT_CONFIG, N_CHANNELS, N_SCALARS
+    from env.map_gen import INF
+    for cfg in (DEFAULT_CONFIG.with_(grid_size=10),
+                DEFAULT_CONFIG.with_(grid_size=10, n_zombies=5, max_steps=130)):
+        env = OutbreakEnv(cfg)
+        rng = np.random.default_rng(0)
+        for seed in range(3000, 3010):
+            obs, _ = env.reset(seed=seed)
+            s = env.state
+            assert obs["grid"].shape == (N_CHANNELS, 10, 10) and obs["scalars"].shape == (N_SCALARS,)
+            assert s.walls.shape == (10, 10) and s.exit_dist.shape == (10, 10)
+            assert int(s.zombie_alive.sum()) == cfg.n_zombies <= cfg.max_zombies
+            for p in s.surv_pos:
+                assert s.exit_dist[p[0], p[1]] < INF            # exit reachable from both starts
+            assert tuple(s.exit_pos) in {(0, 0), (0, 9), (9, 0), (9, 9)}
+            done, steps = False, 0
+            while not done:
+                obs, r, te, tr, info = env.step(tuple(int(x) for x in rng.integers(6, size=2)))
+                steps += 1
+                done = te or tr
+                assert obs["grid"].shape == (N_CHANNELS, 10, 10)
+            assert steps <= cfg.max_steps and (te or env.state.t == cfg.max_steps)

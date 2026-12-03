@@ -183,6 +183,24 @@ The Q-learning row comes from single early runs on 100 maps. The final numbers (
 
 **Uncertainty-aware MPC (Exp 5)** adds an ensemble-disagreement penalty to the learned planner's score: u is the generalized Jensen-Shannon divergence between the 3 members' predictions on the same imagined state, summed over the rollout and normalised by its median, and each sequence's score is reduced by lam * u. lam = 1 was chosen on val_large under a rule fixed beforehand (lam = 2 was not adopted). Run once on test_large, it reaches **46.4%** both escape: **+5.2 ± 2.3 points over the learned planner without the penalty** (95% CI [0.7, 9.7]; 79 maps vs 53; sign test p = 0.015), with fewer maps where both die (20.6% vs 24.8%). It ties A\* (−0.6 ± 2.9) and is still 22.0 ± 2.6 points behind the real-simulator planner. It costs 618 ms per decision. The disagreement is a moderate signal of model error (AUROC about 0.7 for a large imagined-vs-real error).
 
+**Generalization (Exp 6)** runs every agent unchanged (no tuning or retraining; models and planners were built on 8x8 at the default rules) on 100 `shifted` maps (seeds 3000–3099) per config. infection_2p doubles the infection rate. grid10_scaled is a 10x10 grid with zombie density and the step limit scaled (5 zombies, 130 steps; the rule was fixed before any result). grid10 is 10x10 with the default 3 zombies and 100 steps.
+
+| Agent | default (test_large seeds 5000–5099) | infection_2p | grid10_scaled | grid10 |
+|---|---|---|---|---|
+| A\* | 58% | 35% (17% both die) | 9% (56%) | 42% (8%) |
+| MPC planner v3 (real simulator) | 74% | 43% (29%) | 15% (42%) | 63% (12%) |
+| Learned-model MPC (Exp 4) | 49% | 30% (45%) | 4% (71%) | 33% (29%) |
+| Uncertainty-aware MPC (Exp 5) | 57% | 34% (43%) | 5% (72%) | 42% (23%) |
+
+The table shows both escape, with both die in brackets. The maps differ between columns (the map generator depends on the config), so the drop from left to right is unpaired. Within a column, all agents play the same maps. Paired results (`results/exp6_paired.csv`):
+- **infection_2p:** Exp 5 vs Exp 4 is +4.0 ± 4.5 points (n.s.; the direction of the test_large gain).
+- **Learned planners vs A\*:** they tie A\* in both escape on both shifted configs but die far more often (both die +15 to +28 points).
+- **grid10_scaled:** Exp 5 trails the real-simulator planner by 10.0 ± 3.9 points.
+- **grid10:** v3 keeps its lead over A\* (+21.0 ± 6.2, p = 0.001). The learned planners keep their 8x8 standing: Exp 4 trails A\* by 9.0 ± 6.4 and Exp 5 ties it (0.0 ± 6.4). The disagreement penalty gives its largest gain here: Exp 5 vs Exp 4 is +9.0 ± 5.1 (p = 0.06), with both die 23% vs 29%. Exp 5 is still 21.0 ± 5.4 points behind v3.
+- **grid10_scaled vs grid10:** the learned planners' collapse on grid10_scaled therefore comes mainly from the added zombies, which make the game harder for every agent, not from the bigger grid.
+
+The zero-shot world model (round-2 Model D, `results/exp4_model_eval_round2_shifted.csv`) still tracks survivor positions on every shifted config (one-step match 0.98–1.00). Its one-step reward error is 3–6 times the irreducible floor on 10x10, and its zombie predictions are weaker. Ensemble disagreement grows with the shift: about 1.5x the 8x8 level on grid10 and about 3x on grid10_scaled.
+
 ```bash
 python -m experiments.run_benchmark --agent mpc --split test_large --exp exp3 --workers 4 --agent-kwargs "preset=v3" --out results/exp3_mpc_v3_default_test_large.csv
 python -m experiments.compare results/exp3_mpc_v3_default_test_large.csv results/exp3_astar_default_test_large.csv --names v3 astar
